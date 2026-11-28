@@ -31,12 +31,12 @@ const fmtDim = (val) => {
   return parseFloat(n.toFixed(3)).toString();
 };
 
-const formatDimension = (h, w) => {
-  const dh = fmtDim(h);
+const formatDimension = (w, h) => {
   const dw = fmtDim(w);
-  if (!dh && !dw) return '—';
-  if (dh && dw) return `${dh}" × ${dw}"`;
-  return `${dh || dw}"`;
+  const dh = fmtDim(h);
+  if (!dw && !dh) return '—';
+  if (dw && dh) return `${dw}" × ${dh}"`;
+  return `${dw || dh}"`;
 };
 
 // Cache addons in memory across renders
@@ -616,7 +616,7 @@ export default function CommercialInvoiceReceipt({
                 Job Description
               </th>
 
-              {/* Actual Size (H × W) */}
+              {/* Actual Size (W × H) */}
               <th
                 style={{
                   border: '1px solid #000000',
@@ -628,7 +628,7 @@ export default function CommercialInvoiceReceipt({
                 }}
               >
                 Actual Size
-                <span style={{ display: 'block', fontSize: '0.55rem', fontWeight: 500, color: '#475569' }}>(H × W)</span>
+                <span style={{ display: 'block', fontSize: '0.55rem', fontWeight: 500, color: '#475569' }}>(W × H)</span>
               </th>
 
               {/* Number of Pieces (pcs) */}
@@ -645,7 +645,7 @@ export default function CommercialInvoiceReceipt({
                 Pcs
               </th>
 
-              {/* Office-only: Standard (H × W) */}
+              {/* Office-only: Standard (W × H) */}
               {copy === 'OFFICE' && (
                 <th
                   style={{
@@ -658,7 +658,7 @@ export default function CommercialInvoiceReceipt({
                   }}
                 >
                   Standard
-                  <span style={{ display: 'block', fontSize: '0.55rem', fontWeight: 500, color: '#475569' }}>(H × W)</span>
+                  <span style={{ display: 'block', fontSize: '0.55rem', fontWeight: 500, color: '#475569' }}>(W × H)</span>
                 </th>
               )}
 
@@ -725,8 +725,8 @@ export default function CommercialInvoiceReceipt({
                     const prevAddonsStr = (prevItem?.addons || []).map(a => `${a.name}:${a.rate}`).sort().join('|');
                     const isRepeatedAddons = itemIdxInGroup > 0 && currentAddonsStr === prevAddonsStr;
 
-                    const actualSizeStr = formatDimension(item.actualHeight, item.actualWidth);
-                    const standardSizeStr = formatDimension(item.calcHeight, item.calcWidth);
+                    const actualSizeStr = formatDimension(item.actualWidth, item.actualHeight);
+                    const standardSizeStr = formatDimension(item.calcWidth, item.calcHeight);
 
                     return (
                       <tr key={`${group.key}-${itemIdxInGroup}`} style={{ borderBottom: '1px solid #e2e8f0' }}>
@@ -814,7 +814,7 @@ export default function CommercialInvoiceReceipt({
                           {item.jobDesc}
                         </td>
 
-                        {/* Actual Size (H × W) */}
+                        {/* Actual Size (W × H) */}
                         <td
                           style={{
                             border: '1px solid #000000',
@@ -841,7 +841,7 @@ export default function CommercialInvoiceReceipt({
                           {item.pcs}
                         </td>
 
-                        {/* Office-only: Standard (H × W) */}
+                        {/* Office-only: Standard (W × H) */}
                         {copy === 'OFFICE' && (
                           <td
                             style={{
