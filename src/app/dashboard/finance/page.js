@@ -1215,9 +1215,9 @@ function FinancePageContent() {
   const [selectedSubCategory, setSelectedSubCategory] = useState(''); // This will be customer type ID
   const [sortBy, setSortBy] = useState('created_at');
   const [sortOrder, setSortOrder] = useState('desc');
-  const [startDate, setStartDate] = useState(() => getTodayKarachiDateKey());
-  const [endDate, setEndDate] = useState(() => getTodayKarachiDateKey());
-  const [ledgerDatePreset, setLedgerDatePreset] = useState('today');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [ledgerDatePreset, setLedgerDatePreset] = useState('all');
   const [selectedLedgerType, setSelectedLedgerType] = useState('');
   const [selectedCreatedBy, setSelectedCreatedBy] = useState('');
 
@@ -1231,8 +1231,8 @@ function FinancePageContent() {
     return Array.from(map.values()).sort((a, b) => (a.full_name || '').localeCompare(b.full_name || ''));
   }, [ledgerEntries]);
   const [staticDataLoaded, setStaticDataLoaded] = useState(false);
-  /** All Accounts: default recent rows; Clear shows full ledger */
-  const [allAccountsFullLedger, setAllAccountsFullLedger] = useState(false);
+  /** All Accounts: default full all-time ledger */
+  const [allAccountsFullLedger, setAllAccountsFullLedger] = useState(true);
   // Ledger table pagination (prevents DOM freeze when loading accounts with thousands of entries)
   const [ledgerPage, setLedgerPage] = useState(1);
   const [ledgerRowsPerPage, setLedgerRowsPerPage] = useState(100);
@@ -1256,11 +1256,10 @@ function FinancePageContent() {
   }, [ledgerPage]);
 
   const resetLedgerDatesToToday = useCallback(() => {
-    const today = getTodayKarachiDateKey();
-    setStartDate(today);
-    setEndDate(today);
-    setLedgerDatePreset('today');
-    setAllAccountsFullLedger(false);
+    setStartDate('');
+    setEndDate('');
+    setLedgerDatePreset('all');
+    setAllAccountsFullLedger(true);
   }, []);
 
   const applyLedgerDatePreset = useCallback((presetId) => {
@@ -1592,6 +1591,12 @@ function FinancePageContent() {
     setCashAccounts(cashAccs);
     setBankAccounts(bankAccs);
   }, []);
+
+  useEffect(() => {
+    if (customers && customers.length > 0) {
+      deriveCashBankAccounts(customers);
+    }
+  }, [customers, deriveCashBankAccounts]);
 
   const paymentRefreshSkipRef = useRef(false);
   const ledgerAbortRef = useRef(null);

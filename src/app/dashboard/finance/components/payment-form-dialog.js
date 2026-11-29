@@ -125,6 +125,16 @@ function PaymentFormDialog({
     bankAccounts,
   ]);
 
+  const activeCashAccount = useMemo(() => {
+    const targetId = form.cash_account || defaultCashAccountId;
+    return cashAccounts.find((c) => String(c.cus_id) === String(targetId)) || cashAccounts[0] || null;
+  }, [cashAccounts, form.cash_account, defaultCashAccountId]);
+
+  const selectedBankAccount = useMemo(() => {
+    if (!form.bank_account) return null;
+    return bankAccounts.find((b) => String(b.cus_id) === String(form.bank_account)) || null;
+  }, [bankAccounts, form.bank_account]);
+
   const setField = useCallback((field, value) => {
     setForm((prev) => ({ ...prev, [field]: value }));
   }, []);
@@ -290,9 +300,39 @@ function PaymentFormDialog({
           <Divider sx={{ my: 1 }} />
 
           <Box>
-            <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#334155', mb: 0.5 }}>
-              Cash Amount
-            </Typography>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#334155' }}>
+                Cash Amount
+              </Typography>
+              {activeCashAccount && (
+                <Box
+                  sx={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 0.6,
+                    bgcolor: '#f0fdf4',
+                    border: '1px solid #bbf7d0',
+                    borderRadius: '6px',
+                    px: 1,
+                    py: 0.25,
+                  }}
+                >
+                  <Typography variant="caption" sx={{ fontWeight: 600, color: '#166534', fontSize: '0.75rem' }}>
+                    Cash Balance:
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      fontWeight: 800,
+                      fontSize: '0.8rem',
+                      color: Number(activeCashAccount.cus_balance || 0) < 0 ? '#dc2626' : '#16a34a',
+                    }}
+                  >
+                    PKR {fmtAmt(activeCashAccount.cus_balance || 0)}
+                  </Typography>
+                </Box>
+              )}
+            </Box>
             <TextField
               fullWidth
               type="number"
@@ -305,22 +345,111 @@ function PaymentFormDialog({
 
           <Box sx={{ display: 'flex', gap: 2, alignItems: 'flex-end' }}>
             <Box sx={{ flex: 1 }}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#334155', mb: 0.5 }}>
-                Bank Account
-              </Typography>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#334155' }}>
+                  Bank Account
+                </Typography>
+                {selectedBankAccount && (
+                  <Box
+                    sx={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 0.6,
+                      bgcolor: '#eff6ff',
+                      border: '1px solid #bfdbfe',
+                      borderRadius: '6px',
+                      px: 1,
+                      py: 0.25,
+                    }}
+                  >
+                    <Typography variant="caption" sx={{ fontWeight: 600, color: '#1e40af', fontSize: '0.75rem' }}>
+                      Bank Balance:
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      sx={{
+                        fontWeight: 800,
+                        fontSize: '0.8rem',
+                        color: Number(selectedBankAccount.cus_balance || 0) < 0 ? '#dc2626' : '#2563eb',
+                      }}
+                    >
+                      PKR {fmtAmt(selectedBankAccount.cus_balance || 0)}
+                    </Typography>
+                  </Box>
+                )}
+              </Box>
               <FormControl fullWidth>
                 <Select
                   value={form.bank_account}
                   onChange={(e) => setField('bank_account', e.target.value)}
                   displayEmpty
+                  renderValue={(selected) => {
+                    if (!selected) {
+                      return <span style={{ color: '#94a3b8' }}>Select Bank Account</span>;
+                    }
+                    const acc = bankAccounts.find((b) => String(b.cus_id) === String(selected));
+                    if (!acc) return 'Select Bank Account';
+                    const bal = Number(acc.cus_balance || 0);
+                    return (
+                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', pr: 0.5 }}>
+                        <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', color: '#1e293b' }}>
+                          {acc.cus_name}
+                        </Typography>
+                        <Typography
+                          sx={{
+                            fontWeight: 700,
+                            fontSize: '0.8125rem',
+                            color: bal < 0 ? '#dc2626' : '#2563eb',
+                            ml: 1,
+                          }}
+                        >
+                          PKR {fmtAmt(bal)}
+                        </Typography>
+                      </Box>
+                    );
+                  }}
                   sx={{ bgcolor: '#f8fafc' }}
                 >
-                  <MenuItem value="">Select Bank Account</MenuItem>
-                  {bankAccounts.map((account) => (
-                    <MenuItem key={account.cus_id} value={account.cus_id}>
-                      {account.cus_name}
-                    </MenuItem>
-                  ))}
+                  <MenuItem value="">
+                    <span style={{ color: '#94a3b8' }}>Select Bank Account</span>
+                  </MenuItem>
+                  {bankAccounts.map((account) => {
+                    const bal = Number(account.cus_balance || 0);
+                    return (
+                      <MenuItem
+                        key={account.cus_id}
+                        value={account.cus_id}
+                        sx={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 2,
+                          py: 1,
+                          borderBottom: '1px solid #f1f5f9',
+                          '&:last-child': { borderBottom: 'none' },
+                        }}
+                      >
+                        <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', color: '#1e293b' }}>
+                          {account.cus_name}
+                        </Typography>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, ml: 'auto' }}>
+                          <Typography sx={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500 }}>
+                            Bal:
+                          </Typography>
+                          <Typography
+                            sx={{
+                              fontWeight: 700,
+                              fontSize: '0.8125rem',
+                              color: bal < 0 ? '#dc2626' : bal > 0 ? '#16a34a' : '#64748b',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            PKR {fmtAmt(bal)}
+                          </Typography>
+                        </Box>
+                      </MenuItem>
+                    );
+                  })}
                 </Select>
               </FormControl>
             </Box>
