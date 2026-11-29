@@ -1837,6 +1837,7 @@ function SalesPageContent() {
   const [lastChargedRate, setLastChargedRate] = useState(null);
   const [lastChargedInfo, setLastChargedInfo] = useState(null);
   const [lastRateStatus, setLastRateStatus] = useState('idle'); // 'idle' | 'loading' | 'found' | 'not_found' 
+  const [rowLastRates, setRowLastRates] = useState({}); 
 
   const formSelectedCustomerRef = useRef(formSelectedCustomer);
   useEffect(() => {
@@ -1960,6 +1961,40 @@ function SalesPageContent() {
       });
     return () => { isMounted = false; };
   }, [formSelectedCustomer?.cus_id, formSelectedProduct?.pro_id]);
+
+  // Clear cached row rates when customer changes
+  useEffect(() => {
+    setRowLastRates({});
+  }, [formSelectedCustomer?.cus_id]);
+
+  // Auto-fetch last charged rate for items in cart that don't have it yet
+  useEffect(() => {
+    const cusId = formSelectedCustomer?.cus_id;
+    if (!cusId || !productTableData.length) return;
+    const missingProIds = [...new Set(productTableData.map(p => p.pro_id).filter(Boolean))]
+      .filter(proId => rowLastRates[proId] === undefined);
+
+    if (missingProIds.length === 0) return;
+
+    let isMounted = true;
+    missingProIds.forEach(proId => {
+      fetch(`/api/sales/last-rate?cus_id=${cusId}&pro_id=${proId}`)
+        .then(res => res.json())
+        .then(data => {
+          if (!isMounted) return;
+          setRowLastRates(prev => ({
+            ...prev,
+            [proId]: data?.last_rate != null ? data : null
+          }));
+        })
+        .catch(() => {
+          if (!isMounted) return;
+          setRowLastRates(prev => ({ ...prev, [proId]: null }));
+        });
+    });
+
+    return () => { isMounted = false; };
+  }, [formSelectedCustomer?.cus_id, productTableData, rowLastRates]);
 
   // Handle product selection
   const handleProductSelect = (selectedProduct) => {
@@ -2593,8 +2628,17 @@ function SalesPageContent() {
       stock: productFormData.stock,
       size: sizeStr,
       cost_price: getProductCostPrice(formSelectedProduct),
-      formula: getProductFormula(formSelectedProduct, products, formulas)
+      formula: getProductFormula(formSelectedProduct, products, formulas),
+      last_rate: lastChargedRate != null ? lastChargedRate : null,
+      last_rate_info: lastChargedInfo || null
     };
+
+    if (lastChargedRate != null && formSelectedProduct?.pro_id) {
+      setRowLastRates(prev => ({
+        ...prev,
+        [formSelectedProduct.pro_id]: lastChargedInfo || { last_rate: lastChargedRate }
+      }));
+    }
 
     setProductTableData(prev => [...prev, newProduct]);
     showSnackbar('Product added to cart', 'success');
@@ -8713,8 +8757,42 @@ function SalesPageContent() {
                               {(() => {
                                 const cp = getCartLineCostRate(product, products);
                                 const belowCost = cp > 0 && parseFloat(product.rate) < cp;
+                                const rowLastInfo = rowLastRates[product.pro_id] || product.last_rate_info || (product.last_rate != null ? { last_rate: product.last_rate } : null);
+                                const rowLastRate = rowLastInfo?.last_rate != null ? parseFloat(rowLastInfo.last_rate) : null;
                                 return (
-                                  <>
+                                  <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.25 }}>
+                                    {rowLastRate != null && (
+                                      <Tooltip
+                                        title={
+                                          rowLastInfo?.bill_number
+                                            ? `Last charged: PKR ${rowLastRate} on ${rowLastInfo.bill_type || 'Bill'} #${rowLastInfo.bill_number}${rowLastInfo.date ? ` (${new Date(rowLastInfo.date).toLocaleDateString()})` : ''}. Click to apply.`
+                                            : `Last charged rate: PKR ${rowLastRate}. Click to apply.`
+                                        }
+                                        arrow
+                                      >
+                                        <Chip
+                                          size="small"
+                                          label={`Last: ${rowLastRate}`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            updateRowRate(product.id, rowLastRate);
+                                            showSnackbar(`Applied last charged rate: PKR ${rowLastRate} for ${product.pro_title}`, 'success');
+                                          }}
+                                          sx={{
+                                            fontSize: '0.65rem',
+                                            fontWeight: 800,
+                                            height: 18,
+                                            cursor: 'pointer',
+                                            bgcolor: '#ecfdf5',
+                                            color: '#047857',
+                                            border: '1px solid #10b981',
+                                            boxShadow: '0 1px 2px rgba(16,185,129,0.15)',
+                                            mb: 0.25,
+                                            '&:hover': { bgcolor: '#d1fae5', borderColor: '#059669' }
+                                          }}
+                                        />
+                                      </Tooltip>
+                                    )}
                                     <TextField
                                       size="small"
                                       type="number"
@@ -8764,7 +8842,7 @@ function SalesPageContent() {
                                         ⚠️ Below cost ({fmtRateQty(cp)})
                                       </Typography>
                                     ) : null}
-                                  </>
+                                  </Box>
                                 );
                               })()}
                             </TableCell>
