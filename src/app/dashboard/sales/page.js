@@ -193,7 +193,21 @@ function buildSaleReceiptBill({
     customer: formSelectedCustomer,
     sale_details: (cartItems || []).map((product, index) => {
       const sNo = product.serial_no || (index + 1);
-      const baseSize = product.is_general ? `General: ${product.pro_title}` : (product.size || '');
+      let baseSize = product.is_general ? `General: ${product.pro_title}` : (product.size || '');
+      const addonItems = (product.selected_addons || []).map(a => {
+        const name = a.name || a.addon?.name;
+        const rate = parseFloat(a.sale_price !== undefined ? a.sale_price : (a.addon?.sale_price || a.rate || 0)) || 0;
+        return rate > 0 ? `${name} @ ${rate}` : name;
+      }).filter(Boolean);
+      if (addonItems.length > 0 && !baseSize.match(/\[(?:Ad-?Ons?|Addons?):/i)) {
+        const addonsSummary = `[Ad-Ons: ${addonItems.join(', ')}]`;
+        const commentMatch = baseSize.match(/\s*-\s*(.+)$/);
+        if (commentMatch) {
+          baseSize = baseSize.replace(/\s*-\s*(.+)$/, ` ${addonsSummary} - ${commentMatch[1]}`);
+        } else {
+          baseSize = baseSize ? `${baseSize} ${addonsSummary}` : addonsSummary;
+        }
+      }
       const finalSize = baseSize ? (baseSize.includes('[S#:') ? baseSize : `${baseSize} [S#: ${sNo}]`) : `[S#: ${sNo}]`;
       return {
         sale_detail_id: index + 1,
@@ -2148,6 +2162,17 @@ function SalesPageContent() {
     }));
   };
 
+  const getRowAddonsSummary = (p) => {
+    const addonItems = (p.selected_addons || []).map(a => {
+      const name = a.name || a.addon?.name;
+      const rate = parseFloat(a.sale_price !== undefined ? a.sale_price : (a.addon?.sale_price || a.rate || 0)) || 0;
+      return rate > 0 ? `${name} @ ${rate}` : name;
+    }).filter(Boolean);
+    if (addonItems.length > 0) return ` [Ad-Ons: ${addonItems.join(', ')}]`;
+    const existing = p.size?.match(/[\[\(](?:Ad-?Ons?|Addons?):\s*([^\]\)]+)[\]\)]/i);
+    return existing ? ` [Ad-Ons: ${existing[1]}]` : '';
+  };
+
   const updateRowEnteredDimension = (rowId, field, newVal) => {
     setProductTableData(prev => prev.map(p => {
       if (p.id !== rowId) return p;
@@ -2186,11 +2211,14 @@ function SalesPageContent() {
       const addonsAmount = Number((qty * addonsTotal).toFixed(0));
       const lineAmount = Number((qty * effectiveRate).toFixed(0));
 
+      const addonsSummary = getRowAddonsSummary(p);
       let sizeStr = '';
       if (updated.width_in && updated.height_in) {
-        sizeStr = `${updated.width_in}"×${updated.height_in}" (Avail: ${cW}"×${cH}") [${pcs} pcs]`;
+        sizeStr = `${updated.width_in}"×${updated.height_in}" (Avail: ${cW}"×${cH}") [${pcs} pcs]${addonsSummary}`;
       } else if (cW > 0 && cH > 0) {
-        sizeStr = `(Avail: ${cW}"×${cH}") [${pcs} pcs]`;
+        sizeStr = `(Avail: ${cW}"×${cH}") [${pcs} pcs]${addonsSummary}`;
+      } else if (addonsSummary) {
+        sizeStr = addonsSummary.trim();
       }
       if (p.comments) {
         sizeStr = sizeStr ? `${sizeStr} - ${p.comments}` : p.comments;
@@ -2233,11 +2261,14 @@ function SalesPageContent() {
       const addonsAmount = Number((qty * addonsTotal).toFixed(0));
       const lineAmount = Number((qty * effectiveRate).toFixed(0));
 
+      const addonsSummary = getRowAddonsSummary(p);
       let sizeStr = '';
       if (p.width_in && p.height_in) {
-        sizeStr = `${p.width_in}"×${p.height_in}" (Avail: ${updated.calc_width}"×${updated.calc_height}") [${pcs} pcs]`;
+        sizeStr = `${p.width_in}"×${p.height_in}" (Avail: ${updated.calc_width}"×${updated.calc_height}") [${pcs} pcs]${addonsSummary}`;
       } else if (cW > 0 && cH > 0) {
-        sizeStr = `(Avail: ${updated.calc_width}"×${updated.calc_height}") [${pcs} pcs]`;
+        sizeStr = `(Avail: ${updated.calc_width}"×${updated.calc_height}") [${pcs} pcs]${addonsSummary}`;
+      } else if (addonsSummary) {
+        sizeStr = addonsSummary.trim();
       }
       if (p.comments) {
         sizeStr = sizeStr ? `${sizeStr} - ${p.comments}` : p.comments;
@@ -2279,11 +2310,14 @@ function SalesPageContent() {
       const addonsAmount = Number((qty * addonsTotal).toFixed(0));
       const lineAmount = Number((qty * effectiveRate).toFixed(0));
 
+      const addonsSummary = getRowAddonsSummary(p);
       let sizeStr = '';
       if (p.width_in && p.height_in) {
-        sizeStr = `${p.width_in}"×${p.height_in}" (Avail: ${p.calc_width}"×${p.calc_height}") [${pcs} pcs]`;
+        sizeStr = `${p.width_in}"×${p.height_in}" (Avail: ${p.calc_width}"×${p.calc_height}") [${pcs} pcs]${addonsSummary}`;
       } else if (cW > 0 && cH > 0) {
-        sizeStr = `(Avail: ${p.calc_width}"×${p.calc_height}") [${pcs} pcs]`;
+        sizeStr = `(Avail: ${p.calc_width}"×${p.calc_height}") [${pcs} pcs]${addonsSummary}`;
+      } else if (addonsSummary) {
+        sizeStr = addonsSummary.trim();
       }
       if (p.comments) {
         sizeStr = sizeStr ? `${sizeStr} - ${p.comments}` : p.comments;
@@ -2390,9 +2424,12 @@ function SalesPageContent() {
   const updateRowComments = (rowId, newComment) => {
     setProductTableData(prev => prev.map(p => {
       if (p.id !== rowId) return p;
+      const addonsSummary = getRowAddonsSummary(p);
       let sizeStr = '';
       if (p.width_in && p.height_in) {
-        sizeStr = `${p.width_in}"×${p.height_in}" (Avail: ${p.calc_width}"×${p.calc_height}") [${p.pieces || 1} pcs]`;
+        sizeStr = `${p.width_in}"×${p.height_in}" (Avail: ${p.calc_width}"×${p.calc_height}") [${p.pieces || 1} pcs]${addonsSummary}`;
+      } else if (addonsSummary) {
+        sizeStr = addonsSummary.trim();
       }
       if (newComment) {
         sizeStr = sizeStr ? `${sizeStr} - ${newComment}` : newComment;
@@ -3606,7 +3643,21 @@ function SalesPageContent() {
         loaded_order_id: loadedOrderId || null,
         sale_details: getCartItemsInAddOrder().map((product, idx) => {
           const sNo = product.serial_no || (idx + 1);
-          const baseSize = product.is_general ? `General: ${product.pro_title}` : (product.size || '');
+          let baseSize = product.is_general ? `General: ${product.pro_title}` : (product.size || '');
+          const addonItems = (product.selected_addons || []).map(a => {
+            const name = a.name || a.addon?.name;
+            const rate = parseFloat(a.sale_price !== undefined ? a.sale_price : (a.addon?.sale_price || a.rate || 0)) || 0;
+            return rate > 0 ? `${name} @ ${rate}` : name;
+          }).filter(Boolean);
+          if (addonItems.length > 0 && !baseSize.match(/\[(?:Ad-?Ons?|Addons?):/i)) {
+            const addonsSummary = `[Ad-Ons: ${addonItems.join(', ')}]`;
+            const commentMatch = baseSize.match(/\s*-\s*(.+)$/);
+            if (commentMatch) {
+              baseSize = baseSize.replace(/\s*-\s*(.+)$/, ` ${addonsSummary} - ${commentMatch[1]}`);
+            } else {
+              baseSize = baseSize ? `${baseSize} ${addonsSummary}` : addonsSummary;
+            }
+          }
           const finalSize = baseSize ? (baseSize.includes('[S#:') ? baseSize : `${baseSize} [S#: ${sNo}]`) : `[S#: ${sNo}]`;
           return {
             serial_no: sNo,

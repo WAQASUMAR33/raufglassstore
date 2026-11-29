@@ -131,15 +131,19 @@ export function expandInvoiceLineItems(detail, availableAddons = []) {
   const detailTotalAmount = parseFloat(detail.total_amount ?? detail.amount ?? 0);
 
   let parsedAddons = [];
-  if (Array.isArray(detail.selected_addons) && detail.selected_addons.length > 0) {
-    parsedAddons = detail.selected_addons.map(a => {
-      const name = a.name || a.addon?.name;
-      const rate = parseFloat(a.sale_price || a.addon?.sale_price || a.rate || 0);
+  const rawSelectedAddons = Array.isArray(detail.selected_addons) && detail.selected_addons.length > 0
+    ? detail.selected_addons
+    : (Array.isArray(detail.addons) && detail.addons.length > 0 ? detail.addons : []);
+
+  if (rawSelectedAddons.length > 0) {
+    parsedAddons = rawSelectedAddons.map(a => {
+      const name = typeof a === 'string' ? a : (a.name || a.addon?.name);
+      const rate = typeof a === 'object' ? parseFloat(a.sale_price || a.addon?.sale_price || a.rate || 0) : 0;
       return { name, rate };
     }).filter(a => a.name);
   }
 
-  const addonMatch = sizeStr.match(/\[(?:Ad-?Ons?|Addons?):\s*([^\]]+)\]/i);
+  const addonMatch = sizeStr.match(/[\[\(](?:Ad-?Ons?|Addons?):\s*([^\]\)]+)[\]\)]/i);
   if (addonMatch && parsedAddons.length === 0) {
     const rawTokens = addonMatch[1].split(',').map(s => s.trim()).filter(Boolean);
     parsedAddons = rawTokens.map(token => {
@@ -793,8 +797,8 @@ export default function CommercialInvoiceReceipt({
                           ) : (
                             <div style={{ textAlign: 'center', color: '#64748b', fontWeight: 700, fontSize: '0.85rem', lineHeight: 1 }}>"</div>
                           )}
-                          {item.addons && item.addons.length > 0 && !isRepeatedAddons && (
-                            <div style={{ fontSize: '0.6rem', color: '#475569', fontStyle: 'italic', marginTop: '1px', lineHeight: 1.1 }}>
+                          {item.addons && item.addons.length > 0 && (
+                            <div style={{ fontSize: '0.62rem', color: '#15803d', fontWeight: 600, marginTop: '1px', lineHeight: 1.15 }}>
                               {item.addons.map(a => `${a.name}${copy === 'OFFICE' && a.rate ? ` (${fmtAmt(a.rate)})` : ''}`).join(', ')}
                             </div>
                           )}
@@ -887,18 +891,18 @@ export default function CommercialInvoiceReceipt({
                           </td>
                         )}
 
-                        {/* Value (Office & Customer copies only) */}
+                        {/* Value (Office & Customer copies only) - individual product rows show — ; value is shown on group subtotal */}
                         {copy !== 'CUTTER' && (
                           <td
                             style={{
                               border: '1px solid #000000',
                               padding: '2.5px 4px',
-                              textAlign: 'right',
-                              fontWeight: 500,
+                              textAlign: 'center',
+                              color: '#64748b',
                               fontSize: '0.72rem',
                             }}
                           >
-                            {fmtAmt(item.amount)}
+                            —
                           </td>
                         )}
                       </tr>
