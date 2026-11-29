@@ -953,10 +953,16 @@ function SalesPageContent() {
             setProductTableData(mappedProducts);
           }
 
+          // Extract advance/already paid amount from order if applicable
+          const alreadyPaid = parseFloat(fullQuotation.advance_payment || fullQuotation.payment || fullQuotation.cash_payment || 0);
+
           // Set payment data
           setPaymentData(prev => ({
             ...prev,
-            advancePayment: '',
+            advancePayment: alreadyPaid > 0 ? alreadyPaid : '',
+            cash: '',
+            bank: '',
+            totalCashReceived: 0,
             discount: parseFloat(fullQuotation.discount || 0) || '',
             notes: fullQuotation.reference ? `${fullQuotation.reference} (Ref Order #${quotationId})` : `Ref Order #${quotationId}`,
             isLoadedOrder: true
@@ -2985,11 +2991,12 @@ function SalesPageContent() {
     return Number((productTotal + labour + cutterAmount + totalDelivery + totalFitting + hardwareAmount - discount).toFixed(0));
   };
 
-  // Calculate balance (grand total - total cash received only; advance is shown for info only)
+  // Calculate balance (grand total - advance payment - total cash received)
   const calculateBalance = () => {
     const grandTotal = calculateGrandTotal();
     const totalCashReceived = parseFloat(paymentData.totalCashReceived) || 0;
-    return Number((grandTotal - totalCashReceived).toFixed(0));
+    const advance = parseFloat(paymentData.advancePayment) || 0;
+    return Number((grandTotal - advance - totalCashReceived).toFixed(0));
   };
 
   // Handle payment data changes
@@ -3133,7 +3140,7 @@ function SalesPageContent() {
       }
 
       // Set payment data
-      const alreadyPaid = parseFloat(fullOrder.payment || 0);
+      const alreadyPaid = parseFloat(fullOrder.advance_payment || fullOrder.payment || fullOrder.cash_payment || 0);
       const labourCharges = parseFloat(fullOrder.labour_charges || fullOrder.labour || 0);
 
       console.log('💼 Loading Payment Data:');
@@ -3146,7 +3153,10 @@ function SalesPageContent() {
 
       setPaymentData(prev => ({
         ...prev,
-        advancePayment: '', // Clear advance payment for new bill
+        advancePayment: alreadyPaid > 0 ? alreadyPaid : '', // Load already paid advance from order
+        cash: '', // Clear cash received so user can enter new cash paid today
+        bank: '',
+        totalCashReceived: 0,
         discount: parseFloat(fullOrder.discount || 0) || '', // Empty string if 0, so user knows they can edit
         labour: labourCharges > 0 ? labourCharges : '', // Only set if > 0, otherwise empty string
         deliveryCharges: parseFloat(fullOrder.shipping_amount || 0) || '', // Empty string if 0
@@ -3513,7 +3523,7 @@ function SalesPageContent() {
       const grandTotal = calculateGrandTotal();
       const totalCashReceived = parseFloat(paymentData.totalCashReceived) || 0;
       const advancePayment = parseFloat(paymentData.advancePayment) || 0;
-      const finalPaymentTotal = totalCashReceived; // Advance shown for info only; not added to payment total
+      const finalPaymentTotal = Number((totalCashReceived + advancePayment).toFixed(2)); // Total paid on this bill (advance + cash/bank)
 
       // Additional validation
       if (totalAmount <= 0) {
@@ -5983,18 +5993,22 @@ function SalesPageContent() {
       }
 
       // 4. Set Payment Data (Notes, Discount, etc.)
+      const alreadyPaid = parseFloat(orderData.advance_payment || orderData.payment || orderData.cash_payment || 0);
       setPaymentData(prev => ({
         ...prev,
-        advancePayment: '', // Clear advance payment for new bill
+        advancePayment: alreadyPaid > 0 ? alreadyPaid : '', // Load already paid advance from order
+        cash: '',
+        bank: '',
+        totalCashReceived: 0,
         discount: parseFloat(orderData.discount) || 0,
         notes: orderData.reference ? `${orderData.reference} (Ref Order #${orderData.sale_id})` : `Ref Order #${orderData.sale_id}`,
         deliveryCharges: parseFloat(orderData.shipping_amount) || 0,
         labour: parseFloat(orderData.labour_charges || orderData.labour || 0), // Load labour charges from order
-        isLoadedOrder: false, // Mark as loaded order
-        sourceOrderId: null // Keep order untouched
+        isLoadedOrder: true, // Mark as loaded order
+        sourceOrderId: orderData.sale_id
       }));
 
-      setLoadedOrderId(null);
+      setLoadedOrderId(orderData.sale_id);
 
       showSnackbar(`Order details loaded successfully!`, 'success');
       setOrderSearchTerm(''); // Clear search field
@@ -9396,6 +9410,11 @@ function SalesPageContent() {
                       <Box sx={{ flex: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
                         <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'success.main', minWidth: '95px' }}>
                           BILL ADVANCE
+                          {loadedOrderId && parseFloat(paymentData.advancePayment || 0) > 0 && (
+                            <Typography component="span" sx={{ fontSize: '0.7rem', display: 'block', color: 'success.dark', fontWeight: 'bold' }}>
+                              (Order #{loadedOrderId})
+                            </Typography>
+                          )}
                         </Typography>
                         <TextField
                           size="small"

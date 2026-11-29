@@ -203,9 +203,13 @@ function accountOpeningBalance(account) {
 }
 
 /** Prepares a list of ledger entries about to be deleted by re-linking any subsequent entries to preserve the starting opening balance. */
-async function prepareLedgerDeletion(tx, bill_no) {
+async function prepareLedgerDeletion(tx, bill_no, trnx_type = null) {
+  const whereClause = { bill_no: String(bill_no) };
+  if (trnx_type) {
+    whereClause.trnx_type = trnx_type;
+  }
   const entriesToDelete = await tx.ledger.findMany({
-    where: { bill_no: String(bill_no) },
+    where: whereClause,
     orderBy: { l_id: 'asc' }
   });
 
@@ -1535,14 +1539,16 @@ export async function POST(request) {
 
     // When the client sends total `payment` but leaves cash_payment/bank_payment at 0, infer split from payment_type
     const payValNorm = parseFloat(payment) || 0;
+    const advValNorm = parseFloat(advance_payment || 0);
     let eff_cash = parseFloat(cash_payment ?? 0) || 0;
     let eff_bank = parseFloat(bank_payment ?? 0) || 0;
     const payTypeNorm = String(payment_type || 'CASH').toUpperCase();
-    if (payValNorm > 0 && eff_cash === 0 && eff_bank === 0) {
+    const netCashBankPay = Math.max(0, payValNorm - advValNorm);
+    if (netCashBankPay > 0 && eff_cash === 0 && eff_bank === 0) {
       if (payTypeNorm === 'BANK_TRANSFER' || payTypeNorm === 'CHEQUE') {
-        eff_bank = payValNorm;
+        eff_bank = netCashBankPay;
       } else {
-        eff_cash = payValNorm;
+        eff_cash = netCashBankPay;
       }
     }
 
@@ -1910,6 +1916,38 @@ export async function POST(request) {
           const orderTotal = parseFloat(total_amount) || 0;
           const orderPrepaid = parseFloat(advance_payment || 0);
           const remaining = Math.max(0, orderTotal - orderPrepaid - cashAmount - bankAmount);
+
+          // Check if order already has advance credit entries in ledger
+          let hasExistingAdvanceLedger = false;
+          const targetOrdId = order_id || loaded_order_id;
+          if (targetOrdId) {
+            const count = await tx.ledger.count({
+              where: { bill_no: String(targetOrdId), trnx_type: 'CREDIT' }
+            });
+            hasExistingAdvanceLedger = count > 0;
+          }
+
+          // If order did NOT have advance credit entry in ledger (e.g. legacy/offline), create advance credit now
+          if (!hasExistingAdvanceLedger && orderPrepaid > 0) {
+            const advEntry = createLedgerEntry({
+              cus_id,
+              opening_balance: runningBalance,
+              debit_amount: 0,
+              credit_amount: orderPrepaid,
+              closing_balance: Number((runningBalance + orderPrepaid).toFixed(2)),
+              bill_no: sale.sale_id.toString(),
+              trnx_type: 'CREDIT',
+              details: `Advance Payment (from Order #${targetOrdId || ''}) - Customer Account (Credit)`,
+              payments: orderPrepaid,
+              cash_payment: orderPrepaid,
+              bank_payment: 0,
+              updated_by: validatedUpdatedBy,
+              account_nature: ACCOUNT_NATURE.PAYABLE
+            });
+            saleLog(`💳 Order advance ledger created: ${orderPrepaid}, Closing=${advEntry.closing_balance}`);
+            ledgerEntries.push(advEntry);
+            runningBalance = advEntry.closing_balance;
+          }
 
           // Single combined payment credit (cash + bank)
           const totalNewPayment = cashAmount + bankAmount;
@@ -2496,17 +2534,17 @@ export async function POST(request) {
 
       } // End of if (!isQuotation) for all financial transactions
 
-      // Automatically update converted order bill_type to ORDER_TRASH and clean up its ledger entries
+      // Automatically update converted order bill_type to ORDER_TRASH and clean up its debit ledger entries (item charges)
       const targetOrdId = order_id || loaded_order_id;
       if (targetOrdId) {
         const ordId = parseInt(targetOrdId);
         if (Number.isFinite(ordId)) {
-          await prepareLedgerDeletion(tx, ordId);
-          await tx.ledger.deleteMany({ where: { bill_no: String(ordId) } });
+          await prepareLedgerDeletion(tx, ordId, 'DEBIT');
+          await tx.ledger.deleteMany({ where: { bill_no: String(ordId), trnx_type: 'DEBIT' } });
           await tx.$executeRaw`
             UPDATE sales SET bill_type = 'ORDER_TRASH', updated_at = NOW() WHERE sale_id = ${ordId}
           `;
-          saleLog(`✅ Backend POST: Order #${ordId} moved to ORDER_TRASH and previous ledger entries cleaned up upon conversion`);
+          saleLog(`✅ Backend POST: Order #${ordId} moved to ORDER_TRASH and order debit ledger cleaned up upon conversion`);
         }
       }
 
