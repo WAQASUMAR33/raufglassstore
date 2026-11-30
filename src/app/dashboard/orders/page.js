@@ -3489,12 +3489,84 @@ function OrdersPageContent() {
   const handleSendWhatsApp = async (bill, elementId = 'receipt-preview') => {
     try {
       setIsSendingWhatsApp(true);
-      const { shareViaWhatsAppDesktop, whatsAppSuccessMessage } = await import('@/lib/whatsapp-local');
-      const { opened } = await shareViaWhatsAppDesktop({
-        elementId,
-        phone: bill?.customer?.cus_phone_no,
+      const { captureElementToCanvas, formatWhatsAppPhone, resolveCustomerWhatsAppPhone } = await import('@/lib/whatsapp-local');
+
+      let phone = formatWhatsAppPhone(bill?.customer?.cus_phone_no) ||
+                  formatWhatsAppPhone(bill?.cus_phone_no) ||
+                  formatWhatsAppPhone(bill?.customer_phone) ||
+                  resolveCustomerWhatsAppPhone(bill?.customer);
+
+      if (!phone) {
+        const manual = window.prompt(
+          'Customer phone is missing or invalid.\nEnter WhatsApp number (e.g. 0340-3051059):',
+          bill?.customer?.cus_phone_no || bill?.cus_phone_no || ''
+        );
+        if (!manual?.trim()) {
+          showSnackbar('WhatsApp cancelled — phone number required', 'info');
+          return;
+        }
+        phone = formatWhatsAppPhone(manual) || resolveCustomerWhatsAppPhone({ cus_phone_no: manual });
+        if (!phone) {
+          showSnackbar('Invalid phone number. Use format 03XX-XXXXXXX', 'error');
+          return;
+        }
+      }
+
+      const targetEl =
+        document.getElementById(elementId) ||
+        document.getElementById('receipt-preview') ||
+        document.getElementById('printable-invoice') ||
+        document.getElementById('printable-invoice-a4');
+
+      if (!targetEl) {
+        showSnackbar('Could not find order preview to capture image', 'error');
+        return;
+      }
+
+      showSnackbar('Capturing order receipt and sending via Green-API...', 'info');
+      const canvas = await captureElementToCanvas(targetEl);
+      if (!canvas) {
+        showSnackbar('Failed to capture receipt image', 'error');
+        return;
+      }
+
+      const base64Image = canvas.toDataURL('image/png');
+      const orderNo = bill?.sale_id || bill?.bill_number || bill?.order_id || '';
+      const customerName = bill?.customer?.cus_name || '';
+      const totalAmount = bill?.total_amount || 0;
+      const totalBal = bill?.total_balance ?? bill?.customer_total_balance ?? (bill?.balance !== undefined ? bill.balance : null);
+
+      let caption = `Assalam-o-Alaikum, here is your order #${orderNo} from Zain Traders Mandi Bahauddin. Thank you! Ph: 0302-2133218, 0347-7743218`;
+      if (orderNo) caption += `\nOrder #${orderNo}`;
+      if (customerName) caption += `\nCustomer: ${customerName}`;
+      if (totalAmount) caption += `\nBill Value: Rs. ${Math.round(Number(totalAmount) || 0).toLocaleString('en-US')}`;
+      if (totalBal !== null && totalBal !== undefined) {
+        caption += `\nTotal Balance: Rs. ${Math.round(Number(totalBal) || 0).toLocaleString('en-US')}`;
+      }
+
+      const res = await fetch('/api/whatsapp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone,
+          image: base64Image,
+          caption,
+          bill_no: orderNo,
+          customer_name: customerName,
+          total_amount: totalAmount,
+          current_bill: totalAmount,
+          bill_balance: bill?.balance_amount ?? bill?.balance ?? 0,
+          previous_balance: bill?.previous_balance ?? 0,
+          total_balance: totalBal ?? 0,
+        }),
       });
-      showSnackbar(`✅ ${whatsAppSuccessMessage(opened)}`, 'success');
+
+      const resData = await res.json();
+      if (res.ok && resData.success) {
+        showSnackbar(`📲 Order #${orderNo} sent successfully via Green-API to ${phone}!`, 'success');
+      } else {
+        showSnackbar(`❌ Green-API error: ${resData?.error || 'Failed to send WhatsApp message'}`, 'error');
+      }
     } catch (err) {
       showSnackbar(`❌ WhatsApp error: ${err.message}`, 'error');
     } finally {
@@ -6240,8 +6312,8 @@ function OrdersPageContent() {
                 fontWeight: 600
               }}
               onClick={() => handleSendWhatsApp(currentBillData, 'receipt-preview')}
-              disabled={isSendingWhatsApp || !currentBillData?.customer?.cus_phone_no}
-              title={!currentBillData?.customer?.cus_phone_no ? 'No phone number on file' : 'Send receipt via WhatsApp'}
+              disabled={isSendingWhatsApp}
+              title={!currentBillData?.customer?.cus_phone_no ? 'Click to enter phone & send receipt via WhatsApp' : 'Send receipt via Green-API WhatsApp'}
             >
               {isSendingWhatsApp ? <CircularProgress size={16} sx={{ mr: 1, color: 'white' }} /> : null}
               {isSendingWhatsApp ? 'Sending...' : 'WhatsApp'}
@@ -7704,8 +7776,8 @@ function OrdersPageContent() {
               fontWeight: 600
             }}
             onClick={() => handleSendWhatsApp(selectedBill, 'printable-invoice')}
-            disabled={isSendingWhatsApp || !selectedBill?.customer?.cus_phone_no}
-            title={!selectedBill?.customer?.cus_phone_no ? 'No phone number on file' : 'Send receipt via WhatsApp'}
+            disabled={isSendingWhatsApp}
+            title={!selectedBill?.customer?.cus_phone_no ? 'Click to enter phone & send receipt via WhatsApp' : 'Send receipt via Green-API WhatsApp'}
           >
             {isSendingWhatsApp ? <CircularProgress size={16} sx={{ mr: 1, color: 'white' }} /> : null}
             {isSendingWhatsApp ? 'Sending...' : 'WhatsApp'}

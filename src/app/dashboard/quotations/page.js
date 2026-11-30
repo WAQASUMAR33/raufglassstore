@@ -2156,12 +2156,83 @@ function QuotationsPageContent() {
   const handleSendWhatsApp = async (bill, elementId = 'receipt-preview') => {
     try {
       setIsSendingWhatsApp(true);
-      const { shareViaWhatsAppDesktop, whatsAppSuccessMessage } = await import('@/lib/whatsapp-local');
-      const { opened } = await shareViaWhatsAppDesktop({
-        elementId,
-        phone: bill?.customer?.cus_phone_no,
+      const { captureElementToCanvas, formatWhatsAppPhone, resolveCustomerWhatsAppPhone } = await import('@/lib/whatsapp-local');
+
+      let phone = formatWhatsAppPhone(bill?.customer?.cus_phone_no) ||
+                  formatWhatsAppPhone(bill?.cus_phone_no) ||
+                  formatWhatsAppPhone(bill?.customer_phone) ||
+                  resolveCustomerWhatsAppPhone(bill?.customer);
+
+      if (!phone) {
+        const manual = window.prompt(
+          'Customer phone is missing or invalid.\nEnter WhatsApp number (e.g. 0340-3051059):',
+          bill?.customer?.cus_phone_no || bill?.cus_phone_no || ''
+        );
+        if (!manual?.trim()) {
+          showSnackbar('WhatsApp cancelled — phone number required', 'info');
+          return;
+        }
+        phone = formatWhatsAppPhone(manual) || resolveCustomerWhatsAppPhone({ cus_phone_no: manual });
+        if (!phone) {
+          showSnackbar('Invalid phone number. Use format 03XX-XXXXXXX', 'error');
+          return;
+        }
+      }
+
+      const targetEl =
+        document.getElementById(elementId) ||
+        document.getElementById('receipt-preview') ||
+        document.getElementById('printable-invoice-a4');
+
+      if (!targetEl) {
+        showSnackbar('Could not find quotation preview to capture image', 'error');
+        return;
+      }
+
+      showSnackbar('Capturing quotation receipt and sending via Green-API...', 'info');
+      const canvas = await captureElementToCanvas(targetEl);
+      if (!canvas) {
+        showSnackbar('Failed to capture receipt image', 'error');
+        return;
+      }
+
+      const base64Image = canvas.toDataURL('image/png');
+      const invoiceNo = bill?.sale_id || bill?.bill_number || bill?.quotation_no || '';
+      const customerName = bill?.customer?.cus_name || '';
+      const totalAmount = bill?.total_amount || 0;
+      const totalBal = bill?.total_balance ?? bill?.customer_total_balance ?? (bill?.balance !== undefined ? bill.balance : null);
+
+      let caption = `Assalam-o-Alaikum, here is your quotation #${invoiceNo} from Zain Traders Mandi Bahauddin. Thank you! Ph: 0302-2133218, 0347-7743218`;
+      if (invoiceNo) caption += `\nQuotation #${invoiceNo}`;
+      if (customerName) caption += `\nCustomer: ${customerName}`;
+      if (totalAmount) caption += `\nBill Value: Rs. ${Math.round(Number(totalAmount) || 0).toLocaleString('en-US')}`;
+      if (totalBal !== null && totalBal !== undefined) {
+        caption += `\nTotal Balance: Rs. ${Math.round(Number(totalBal) || 0).toLocaleString('en-US')}`;
+      }
+
+      const res = await fetch('/api/whatsapp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone,
+          image: base64Image,
+          caption,
+          bill_no: invoiceNo,
+          customer_name: customerName,
+          total_amount: totalAmount,
+          current_bill: totalAmount,
+          bill_balance: bill?.balance_amount ?? bill?.balance ?? 0,
+          previous_balance: bill?.previous_balance ?? 0,
+          total_balance: totalBal ?? 0,
+        }),
       });
-      showSnackbar(`✅ ${whatsAppSuccessMessage(opened)}`, 'success');
+
+      const resData = await res.json();
+      if (res.ok && resData.success) {
+        showSnackbar(`📲 Quotation #${invoiceNo} sent successfully via Green-API to ${phone}!`, 'success');
+      } else {
+        showSnackbar(`❌ Green-API error: ${resData?.error || 'Failed to send WhatsApp message'}`, 'error');
+      }
     } catch (err) {
       showSnackbar(`❌ WhatsApp error: ${err.message}`, 'error');
     } finally {
@@ -2226,6 +2297,19 @@ function QuotationsPageContent() {
     const full = await loadQuotationDetails(sale);
     setCurrentBillData(full);
     setTimeout(() => handlePrintBill(mode, full), 300);
+  };
+
+  const handleSendWhatsAppFromList = async (sale) => {
+    try {
+      const full = await loadQuotationDetails(sale);
+      setCurrentBillData(full);
+      setReceiptDialogOpen(true);
+      setTimeout(() => {
+        handleSendWhatsApp(full, 'receipt-preview');
+      }, 400);
+    } catch (err) {
+      showSnackbar(`❌ Failed to prepare quotation: ${err.message}`, 'error');
+    }
   };
 
   const clearFilters = () => {
@@ -4216,6 +4300,11 @@ function QuotationsPageContent() {
                                 <ReceiptIcon sx={{ fontSize: 17 }} />
                               </IconButton>
                             </Tooltip>
+                            <Tooltip title="Send via WhatsApp (Green-API)">
+                              <IconButton size="small" sx={{ color: '#25D366', p: 0.4 }} onClick={() => handleSendWhatsAppFromList(sale)} disabled={isSendingWhatsApp}>
+                                <WhatsAppIcon sx={{ fontSize: 17 }} />
+                              </IconButton>
+                            </Tooltip>
                             <Tooltip title="Print A5">
                               <IconButton size="small" sx={{ color: '#64748b', p: 0.4 }} onClick={() => handlePrintFromList(sale, 'A4')}>
                                 <PrintIcon sx={{ fontSize: 17 }} />
@@ -4510,10 +4599,10 @@ function QuotationsPageContent() {
               fontWeight: 600
             }}
             onClick={() => handleSendWhatsApp(currentBillData, 'receipt-preview')}
-            disabled={isSendingWhatsApp || !currentBillData?.customer?.cus_phone_no}
-            title={!currentBillData?.customer?.cus_phone_no ? 'No phone number on file' : 'Send receipt via WhatsApp'}
+            disabled={isSendingWhatsApp}
+            title={!currentBillData?.customer?.cus_phone_no ? 'Click to enter phone & send quotation via WhatsApp' : 'Send quotation via Green-API WhatsApp'}
+            startIcon={isSendingWhatsApp ? <CircularProgress size={16} sx={{ color: 'white' }} /> : <WhatsAppIcon />}
           >
-            {isSendingWhatsApp ? <CircularProgress size={16} sx={{ mr: 1, color: 'white' }} /> : null}
             {isSendingWhatsApp ? 'Sending...' : 'WhatsApp'}
           </Button>
           <Button
