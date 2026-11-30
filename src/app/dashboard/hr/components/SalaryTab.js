@@ -11,7 +11,7 @@ import {
 import {
   CheckCircle, Print, ChevronLeft, ChevronRight,
   Today as TodayIcon, Payments, AccountBalanceWallet, Undo,
-  Download, ReceiptLong, Close,
+  Download, ReceiptLong, Close, Save as SaveIcon,
 } from '@mui/icons-material';
 import { BRAND, COMPANY } from '@/lib/brand-theme';
 import {
@@ -931,6 +931,8 @@ export default function SalaryTab({ view = 'sheet' }) {
   const [payrolls, setPayrolls] = useState([]);
   const [advances, setAdvances] = useState([]);
   const [loadingPayrolls, setLoadingPayrolls] = useState(false);
+  const [rowEdits, setRowEdits] = useState({});
+  const [savingRowId, setSavingRowId] = useState(null);
   const [clearingId, setClearingId] = useState(null);
   const [printingReceiptId, setPrintingReceiptId] = useState(null);
   const [isSendingWhatsApp, setIsSendingWhatsApp] = useState(false);
@@ -960,6 +962,104 @@ export default function SalaryTab({ view = 'sheet' }) {
   const payrollVersion = useHrRefreshVersion(HR_KEYS.payroll);
   const advancesVersion = useHrRefreshVersion(HR_KEYS.advances);
   const { invalidatePayrollFlow } = useHrRefresh();
+
+  // ─── Simple salary helpers for sheet view ───
+  const calcSimpleSalary = useCallback(({ salary, totalDays, leaves, advance }) => {
+    const days = Math.max(1, parseFloat(totalDays) || 1);
+    const perDay = parseFloat(salary || 0) / days;
+    const worked = Math.max(0, days - (parseFloat(leaves) || 0));
+    const gross = perDay * worked;
+    return Math.max(0, Math.round((gross - (parseFloat(advance) || 0)) * 100) / 100);
+  }, []);
+
+  const getRowEdit = useCallback((p) => {
+    const key = p.payroll_id ?? p.emp_id;
+    if (rowEdits[key]) return rowEdits[key];
+    return {
+      totalDays: parseInt(p.total_days || 30, 10),
+      leaves: parseFloat(p.leaves_taken ?? p.leave_days ?? 0),
+      salary: parseFloat(p.basic_salary || 0),
+      advance: parseFloat(p.advance_deduction || 0),
+    };
+  }, [rowEdits]);
+
+  const setRowField = useCallback((p, field, value) => {
+    const key = p.payroll_id ?? p.emp_id;
+    setRowEdits((prev) => {
+      const existing = prev[key] || {
+        totalDays: parseInt(p.total_days || 30, 10),
+        leaves: parseFloat(p.leaves_taken ?? p.leave_days ?? 0),
+        salary: parseFloat(p.basic_salary || 0),
+        advance: parseFloat(p.advance_deduction || 0),
+      };
+      return { ...prev, [key]: { ...existing, [field]: value } };
+    });
+  }, []);
+
+  const saveSimpleRow = useCallback(async (p) => {
+    const key = p.payroll_id ?? p.emp_id;
+    const edit = rowEdits[key];
+    if (!edit || !p.payroll_id) {
+      showSnack('No changes to save or missing payroll ID', 'warning');
+      return;
+    }
+    setSavingRowId(key);
+    try {
+      const res = await fetch('/api/payroll', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          payroll_id: p.payroll_id,
+          basic_salary: edit.salary,
+          total_days: edit.totalDays,
+          leaves_taken: edit.leaves,
+          advance_deduction: edit.advance,
+          status: p.status || 'PENDING',
+          simple_mode: true,
+        }),
+      });
+      if (!res.ok) throw new Error('Save failed');
+      showSnack(`Salary saved for ${p.employee?.emp_name || 'employee'}`);
+      setRowEdits((prev) => { const n = { ...prev }; delete n[key]; return n; });
+      invalidatePayrollFlow();
+    } catch (err) {
+      showSnack(err.message || 'Failed to save', 'error');
+    } finally {
+      setSavingRowId(null);
+    }
+  }, [rowEdits, invalidatePayrollFlow]);
+
+  const saveAllSimpleRows = useCallback(async () => {
+    const keys = Object.keys(rowEdits);
+    if (keys.length === 0) { showSnack('No changes to save', 'info'); return; }
+    setSavingRowId('all');
+    let saved = 0;
+    for (const p of payrolls) {
+      const key = p.payroll_id ?? p.emp_id;
+      const edit = rowEdits[key];
+      if (!edit || !p.payroll_id) continue;
+      try {
+        const res = await fetch('/api/payroll', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            payroll_id: p.payroll_id,
+            basic_salary: edit.salary,
+            total_days: edit.totalDays,
+            leaves_taken: edit.leaves,
+            advance_deduction: edit.advance,
+            status: p.status || 'PENDING',
+            simple_mode: true,
+          }),
+        });
+        if (res.ok) saved++;
+      } catch { /* skip */ }
+    }
+    showSnack(`Saved ${saved} employee(s)`);
+    setRowEdits({});
+    invalidatePayrollFlow();
+    setSavingRowId(null);
+  }, [rowEdits, invalidatePayrollFlow]);
 
   useEffect(() => {
     if (!isSheetView) return;
@@ -1621,11 +1721,33 @@ export default function SalaryTab({ view = 'sheet' }) {
             </Stack>
 
             {!isReceiptView && (
-              <Typography sx={{ fontSize: '0.78rem', color: '#64748b', mt: 1.75, pt: 1.5, borderTop: '1px dashed #e8edf4' }}>
-                {isClearanceView
-                  ? 'Basic = monthly rate · Earned = paid days × (Basic ÷ days in month) · Att Ded = Basic − earned · Acct Bal = before clearance · Acct After = account after salary recovery · Net Pay = Earned − adv recovered · Total Pay = cash due now.'
-                  : 'Daily rate = basic ÷ month days. Only marked days count (P / L / A / half / holiday). Unmarked = no pay and no absent cut.'}
-              </Typography>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mt: 1.75, pt: 1.5, borderTop: '1px dashed #e8edf4' }}>
+                <Typography sx={{ fontSize: '0.78rem', color: '#64748b' }}>
+                  {isClearanceView
+                    ? 'Basic = monthly rate · Earned = paid days × (Basic ÷ days in month) · Att Ded = Basic − earned · Acct Bal = before clearance · Acct After = account after salary recovery · Net Pay = Earned − adv recovered · Total Pay = cash due now.'
+                    : 'Formula: Per Day = Salary ÷ Total Days · Calculated Salary = (Per Day × (Total Days − Leaves)) − Advance'}
+                </Typography>
+                {isSheetView && Object.keys(rowEdits).length > 0 && (
+                  <Button
+                    size="small"
+                    variant="contained"
+                    disabled={savingRowId === 'all'}
+                    startIcon={savingRowId === 'all' ? <CircularProgress size={14} color="inherit" /> : <SaveIcon sx={{ fontSize: 16 }} />}
+                    onClick={saveAllSimpleRows}
+                    sx={{
+                      textTransform: 'none',
+                      fontWeight: 700,
+                      borderRadius: '10px',
+                      bgcolor: '#059669',
+                      ml: 2,
+                      flexShrink: 0,
+                      '&:hover': { bgcolor: '#047857' },
+                    }}
+                  >
+                    Save All ({Object.keys(rowEdits).length})
+                  </Button>
+                )}
+              </Stack>
             )}
             {isReceiptView && (
               <Typography sx={{ fontSize: '0.78rem', color: '#64748b', mt: 1.75, pt: 1.5, borderTop: '1px dashed #e8edf4' }}>
@@ -1685,61 +1807,82 @@ export default function SalaryTab({ view = 'sheet' }) {
                         <TableCell sx={{ ...thSx, position: 'sticky', left: 0, zIndex: 4, minWidth: 200, boxShadow: '4px 0 10px rgba(0,0,0,0.1)' }}>
                           Employee
                         </TableCell>
-                        <TableCell align="right" sx={thSx}>Basic</TableCell>
-                        <TableCell align="center" sx={{ ...thSx, bgcolor: '#15803d' }}>Present</TableCell>
-                        <TableCell align="center" sx={{ ...thSx, bgcolor: '#ea580c' }}>Leave</TableCell>
-                        <TableCell align="center" sx={{ ...thSx, bgcolor: '#dc2626' }}>Absent</TableCell>
-                        <TableCell align="center" sx={{ ...thSx, bgcolor: '#ca8a04' }}>Half</TableCell>
-                        <TableCell align="right" sx={{ ...thSx, bgcolor: '#059669' }}>Earned</TableCell>
-                        <TableCell align="right" sx={{ ...thSx, bgcolor: '#dc2626' }} title="Basic minus earned (absent/unpaid days); already reflected in Earned">
-                          Att Ded
-                        </TableCell>
-                        <TableCell align="right" sx={{ ...thSx, bgcolor: '#16a34a' }} title="Bonus added at salary clearance">
-                          Bonus
-                        </TableCell>
-                        <TableCell align="right" sx={{ ...thSx, bgcolor: '#be123c' }} title="Extra deduction at salary clearance">
-                          Extra Ded
-                        </TableCell>
-                        <TableCell align="right" sx={{ ...thSx, bgcolor: '#7c3aed' }} title="Unpaid salary from previous month">
-                          Prev Bal
-                        </TableCell>
-                        <TableCell align="right" sx={{ ...thSx, bgcolor: '#92400e' }} title="Account balance (+ employee owes, − company owes)">
-                          Account balance
-                        </TableCell>
-                        <TableCell align="right" sx={{ ...thSx, bgcolor: '#b45309' }} title="Recovered from salary this month (capped at earned)">
-                          Adv Deducted
-                        </TableCell>
-                        {(isClearanceView || isReceiptView) && (
-                          <TableCell align="right" sx={{ ...thSx, bgcolor: '#ea580c' }} title="Extra advance paid with salary at clearance">
-                            Adv w/ Salary
-                          </TableCell>
-                        )}
-                        <TableCell align="right" sx={{ ...thSx, bgcolor: '#1e3a8a' }} title="This month after attendance and capped ledger recovery">
-                          Net Pay
-                        </TableCell>
-                        <TableCell align="right" sx={{ ...thSx, bgcolor: '#0d9488' }} title="Net + prev month + company owes + adv with salary">
-                          Total Pay
-                        </TableCell>
-                        {isClearanceView && (
-                          <TableCell align="right" sx={{ ...thSx, bgcolor: '#78350f' }} title="Employee account after recovery from this clearance (before = Acct Bal)">
-                            Acct After
-                          </TableCell>
-                        )}
-                        <TableCell align="center" sx={thSx}>Status</TableCell>
-                        {isClearanceView && (
-                          <TableCell align="center" sx={{ ...thSx, minWidth: 248 }}>Action</TableCell>
-                        )}
-                        {isReceiptView && (
-                          <TableCell align="center" sx={{ ...thSx, minWidth: 90 }}>Paid On</TableCell>
-                        )}
-                        {isReceiptView && (
-                          <TableCell align="center" sx={{ ...thSx, minWidth: 90 }}>Receipt</TableCell>
+                        {isSheetView ? (
+                          <>
+                            <TableCell align="center" sx={{ ...thSx, minWidth: 90 }}>Total Days</TableCell>
+                            <TableCell align="center" sx={{ ...thSx, bgcolor: '#ea580c', minWidth: 80 }}>Leaves</TableCell>
+                            <TableCell align="right" sx={{ ...thSx, minWidth: 110 }}>Salary</TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#7c3aed', minWidth: 100 }}>Per Day</TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#b45309', minWidth: 110 }}>Advance</TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#059669', minWidth: 130 }}>Calculated Salary</TableCell>
+                            <TableCell align="center" sx={thSx}>Status</TableCell>
+                            <TableCell align="center" sx={{ ...thSx, minWidth: 70 }}>Save</TableCell>
+                          </>
+                        ) : (
+                          <>
+                            <TableCell align="right" sx={thSx}>Basic</TableCell>
+                            <TableCell align="center" sx={{ ...thSx, bgcolor: '#15803d' }}>Present</TableCell>
+                            <TableCell align="center" sx={{ ...thSx, bgcolor: '#ea580c' }}>Leave</TableCell>
+                            <TableCell align="center" sx={{ ...thSx, bgcolor: '#dc2626' }}>Absent</TableCell>
+                            <TableCell align="center" sx={{ ...thSx, bgcolor: '#ca8a04' }}>Half</TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#059669' }}>Earned</TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#dc2626' }} title="Basic minus earned (absent/unpaid days); already reflected in Earned">
+                              Att Ded
+                            </TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#16a34a' }} title="Bonus added at salary clearance">
+                              Bonus
+                            </TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#be123c' }} title="Extra deduction at salary clearance">
+                              Extra Ded
+                            </TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#7c3aed' }} title="Unpaid salary from previous month">
+                              Prev Bal
+                            </TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#92400e' }} title="Account balance (+ employee owes, − company owes)">
+                              Account balance
+                            </TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#b45309' }} title="Recovered from salary this month (capped at earned)">
+                              Adv Deducted
+                            </TableCell>
+                            {(isClearanceView || isReceiptView) && (
+                              <TableCell align="right" sx={{ ...thSx, bgcolor: '#ea580c' }} title="Extra advance paid with salary at clearance">
+                                Adv w/ Salary
+                              </TableCell>
+                            )}
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#1e3a8a' }} title="This month after attendance and capped ledger recovery">
+                              Net Pay
+                            </TableCell>
+                            <TableCell align="right" sx={{ ...thSx, bgcolor: '#0d9488' }} title="Net + prev month + company owes + adv with salary">
+                              Total Pay
+                            </TableCell>
+                            {isClearanceView && (
+                              <TableCell align="right" sx={{ ...thSx, bgcolor: '#78350f' }} title="Employee account after recovery from this clearance (before = Acct Bal)">
+                                Acct After
+                              </TableCell>
+                            )}
+                            <TableCell align="center" sx={thSx}>Status</TableCell>
+                            {isClearanceView && (
+                              <TableCell align="center" sx={{ ...thSx, minWidth: 248 }}>Action</TableCell>
+                            )}
+                            {isReceiptView && (
+                              <TableCell align="center" sx={{ ...thSx, minWidth: 90 }}>Paid On</TableCell>
+                            )}
+                            {isReceiptView && (
+                              <TableCell align="center" sx={{ ...thSx, minWidth: 90 }}>Receipt</TableCell>
+                            )}
+                          </>
                         )}
                       </TableRow>
                     </TableHead>
                     <TableBody>
                       {displayPayrolls.map((p, idx) => {
                         const rowBg = idx % 2 === 0 ? '#fff' : '#f8fafc';
+                        const rowKey = p.payroll_id ?? p.emp_id;
+                        const edit = getRowEdit(p);
+                        const hasEdits = !!rowEdits[rowKey];
+                        const computedSalary = calcSimpleSalary(edit);
+                        const perDayRate = parseFloat(edit.salary || 0) / Math.max(1, parseFloat(edit.totalDays) || 1);
+                        const editInputSx = { width: 80, '& .MuiInputBase-input': { py: 0.75, px: 1, fontSize: '0.82rem', fontWeight: 700, textAlign: 'right' } };
                         return (
                           <TableRow key={`emp-${p.emp_id}-pay-${p.payroll_id ?? 'calc'}`} hover sx={{ bgcolor: rowBg }}>
                             <TableCell
@@ -1756,9 +1899,100 @@ export default function SalaryTab({ view = 'sheet' }) {
                             >
                               <Typography sx={{ fontWeight: 800, fontSize: '0.85rem', color: NAVY }}>{p.employee?.emp_name}</Typography>
                               <Typography sx={{ fontSize: '0.62rem', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', mt: 0.25 }}>
-                                {p.employee?.designation || '—'} · Allow {p.allowed_leaves}L / {p.allowed_absents ?? 0}A
+                                {p.employee?.designation || '—'}
                               </Typography>
                             </TableCell>
+                            {isSheetView ? (
+                              <>
+                                {/* Total Days (editable) */}
+                                <TableCell align="center" sx={{ borderBottom: '1px solid #eef2f6' }}>
+                                  <TextField
+                                    type="number"
+                                    size="small"
+                                    value={edit.totalDays}
+                                    onChange={(e) => setRowField(p, 'totalDays', e.target.value)}
+                                    sx={editInputSx}
+                                    inputProps={{ min: 1, max: 31, step: 1 }}
+                                  />
+                                </TableCell>
+                                {/* Leaves (editable) */}
+                                <TableCell align="center" sx={{ borderBottom: '1px solid #eef2f6' }}>
+                                  <TextField
+                                    type="number"
+                                    size="small"
+                                    value={edit.leaves}
+                                    onChange={(e) => setRowField(p, 'leaves', e.target.value)}
+                                    sx={editInputSx}
+                                    inputProps={{ min: 0, step: 0.5 }}
+                                  />
+                                </TableCell>
+                                {/* Salary (editable) */}
+                                <TableCell align="right" sx={{ borderBottom: '1px solid #eef2f6' }}>
+                                  <TextField
+                                    type="number"
+                                    size="small"
+                                    value={edit.salary}
+                                    onChange={(e) => setRowField(p, 'salary', e.target.value)}
+                                    sx={{ ...editInputSx, width: 100 }}
+                                    inputProps={{ min: 0, step: 100 }}
+                                  />
+                                </TableCell>
+                                {/* Per Day Rate (readonly computed) */}
+                                <TableCell align="right" sx={{ borderBottom: '1px solid #eef2f6', fontWeight: 700, color: '#7c3aed', fontSize: '0.82rem' }}>
+                                  {fmtAmt(Math.round(perDayRate))}
+                                </TableCell>
+                                {/* Advance (editable) */}
+                                <TableCell align="right" sx={{ borderBottom: '1px solid #eef2f6' }}>
+                                  <TextField
+                                    type="number"
+                                    size="small"
+                                    value={edit.advance}
+                                    onChange={(e) => setRowField(p, 'advance', e.target.value)}
+                                    sx={{ ...editInputSx, width: 100 }}
+                                    inputProps={{ min: 0, step: 100 }}
+                                  />
+                                </TableCell>
+                                {/* Calculated Salary (readonly computed) */}
+                                <TableCell
+                                  align="right"
+                                  sx={{
+                                    borderBottom: '1px solid #eef2f6',
+                                    fontWeight: 900,
+                                    color: '#059669',
+                                    fontSize: '0.95rem',
+                                    bgcolor: 'rgba(5,150,105,0.06)',
+                                  }}
+                                >
+                                  {fmtAmt(computedSalary)}
+                                </TableCell>
+                                {/* Status */}
+                                <TableCell align="center" sx={{ borderBottom: '1px solid #eef2f6' }}>
+                                  <StatusChip status={p.status} />
+                                </TableCell>
+                                {/* Save button */}
+                                <TableCell align="center" sx={{ borderBottom: '1px solid #eef2f6' }}>
+                                  <Tooltip title={hasEdits ? 'Save changes' : 'No changes'}>
+                                    <span>
+                                      <IconButton
+                                        size="small"
+                                        disabled={!hasEdits || savingRowId === rowKey || savingRowId === 'all'}
+                                        onClick={() => saveSimpleRow(p)}
+                                        sx={{
+                                          bgcolor: hasEdits ? '#059669' : '#e2e8f0',
+                                          color: hasEdits ? '#fff' : '#94a3b8',
+                                          '&:hover': { bgcolor: hasEdits ? '#047857' : '#e2e8f0' },
+                                          width: 32,
+                                          height: 32,
+                                        }}
+                                      >
+                                        {savingRowId === rowKey ? <CircularProgress size={16} color="inherit" /> : <SaveIcon sx={{ fontSize: 18 }} />}
+                                      </IconButton>
+                                    </span>
+                                  </Tooltip>
+                                </TableCell>
+                              </>
+                            ) : (
+                              <>
                             <TableCell align="right" sx={{ fontWeight: 600, fontSize: '0.8125rem', borderBottom: '1px solid #eef2f6' }}>
                               {fmtAmt(p.basic_salary)}
                             </TableCell>
@@ -1967,6 +2201,8 @@ export default function SalaryTab({ view = 'sheet' }) {
                                 </Button>
                               </TableCell>
                             )}
+                              </>
+                            )}
                           </TableRow>
                         );
                       })}
@@ -1989,6 +2225,30 @@ export default function SalaryTab({ view = 'sheet' }) {
                     justifyContent: 'flex-end',
                   }}
                 >
+                  {isSheetView ? (
+                    <>
+                      <Typography sx={{ fontSize: '0.8125rem', color: '#64748b' }}>
+                        Total salaries: <Box component="span" sx={{ fontWeight: 800, color: '#059669' }}>
+                          {fmtAmt(displayPayrolls.reduce((s, p) => {
+                            const e = getRowEdit(p);
+                            return s + calcSimpleSalary(e);
+                          }, 0))}
+                        </Box>
+                      </Typography>
+                      <Typography sx={{ fontSize: '0.8125rem', color: '#64748b' }}>
+                        Total advance: <Box component="span" sx={{ fontWeight: 800, color: '#b45309' }}>
+                          {fmtAmt(displayPayrolls.reduce((s, p) => {
+                            const e = getRowEdit(p);
+                            return s + (parseFloat(e.advance) || 0);
+                          }, 0))}
+                        </Box>
+                      </Typography>
+                      <Typography sx={{ fontSize: '0.9375rem', fontWeight: 900, color: NAVY }}>
+                        Employees: <Box component="span" sx={{ color: '#0d9488' }}>{displayPayrolls.length}</Box>
+                      </Typography>
+                    </>
+                  ) : (
+                    <>
                   <Typography sx={{ fontSize: '0.8125rem', color: '#64748b' }}>
                     Total earned: <Box component="span" sx={{ fontWeight: 800, color: '#059669' }}>{fmtAmt(sheetTotals.grossEarned)}</Box>
                   </Typography>
@@ -2019,6 +2279,8 @@ export default function SalaryTab({ view = 'sheet' }) {
                     <Typography sx={{ fontSize: '0.9375rem', fontWeight: 900, color: NAVY }}>
                       Total payable: <Box component="span" sx={{ color: '#0d9488' }}>{fmtAmt(sheetTotals.totalPayable)}</Box>
                     </Typography>
+                  )}
+                    </>
                   )}
                 </Box>
                 )}

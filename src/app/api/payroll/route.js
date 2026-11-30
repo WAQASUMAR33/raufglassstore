@@ -1811,6 +1811,7 @@ export async function PUT(request) {
       status,
       payment_date,
       notes,
+      simple_mode,
     } = body;
     if (!payroll_id) return NextResponse.json({ error: 'payroll_id required' }, { status: 400 });
 
@@ -1820,13 +1821,35 @@ export async function PUT(request) {
     const row = payrollRow?.[0];
     if (!row) return NextResponse.json({ error: 'Payroll not found' }, { status: 404 });
 
-    const derived = calcPayroll(buildPayrollCalcInput(body, row.month, row.year));
     const notesText = notes ? notes.replace(/'/g, "''") : '';
     const payDate = payment_date ? `'${payment_date}'` : 'NULL';
 
-    await prisma.$executeRawUnsafe(`
-      UPDATE payrolls
-      SET basic_salary = ${parseFloat(basic_salary) || 0},
+    let updateFields;
+    if (simple_mode) {
+      // Simple manual calculation: (salary / total_days) × (total_days - leaves) - advance
+      const sal = parseFloat(basic_salary) || 0;
+      const td = Math.max(1, parseInt(total_days, 10) || 30);
+      const lv = Math.max(0, parseFloat(leaves_taken) || 0);
+      const adv = Math.max(0, parseFloat(advance_deduction) || 0);
+      const perDay = sal / td;
+      const workedDays = Math.max(0, td - lv);
+      const calcNet = Math.max(0, perDay * workedDays - adv);
+      updateFields = `
+          basic_salary = ${sal},
+          total_days = ${td},
+          days_present = ${workedDays},
+          leaves_taken = ${lv},
+          absents_taken = 0,
+          advance_deduction = ${adv},
+          net_salary = ${Math.round(calcNet * 100) / 100},
+          deduction_per_day = ${Math.round(perDay * 100) / 100},
+          total_deduction = ${Math.round(adv * 100) / 100},
+          bonus = 0,
+          other_deduction = 0`;
+    } else {
+      const derived = calcPayroll(buildPayrollCalcInput(body, row.month, row.year));
+      updateFields = `
+          basic_salary = ${parseFloat(basic_salary) || 0},
           total_days = ${parseInt(total_days, 10) || 30},
           days_present = ${derived.days_present},
           leaves_taken = ${derived.leaves_taken},
@@ -1840,7 +1863,12 @@ export async function PUT(request) {
           advance_deduction = ${derived.advance_deduction},
           bonus = ${derived.bonus},
           other_deduction = ${derived.other_deduction},
-          net_salary = ${derived.net_salary},
+          net_salary = ${derived.net_salary}`;
+    }
+
+    await prisma.$executeRawUnsafe(`
+      UPDATE payrolls
+      SET ${updateFields},
           status = '${status || 'PENDING'}',
           payment_date = ${payDate},
           notes = '${notesText}',
@@ -1864,7 +1892,7 @@ export async function PUT(request) {
       }
     }
 
-    return NextResponse.json({ success: true, payroll_id, ...derived });
+    return NextResponse.json({ success: true, payroll_id });
   } catch (error) {
     console.error('Error in PUT /api/payroll:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });
