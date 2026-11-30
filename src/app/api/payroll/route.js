@@ -42,6 +42,21 @@ import {
   reverseEmployeePayrollLedgerCredits,
 } from '@/lib/employee-ledger';
 
+function encodeDurationNotes(notes, duration) {
+  let text = (notes || '').replace(/\[duration:[^\]]+\]/g, '').trim();
+  if (duration && duration !== 'Monthly') {
+    text = `[duration:${duration}] ${text}`.trim();
+  }
+  return text;
+}
+
+function parseDurationNotes(notes, colVal) {
+  if (colVal && colVal !== 'Monthly') return colVal;
+  if (!notes) return colVal || 'Monthly';
+  const m = notes.match(/\[duration:([^\]]+)\]/);
+  return m ? m[1] : (colVal || 'Monthly');
+}
+
 async function loadPendingAdvances(empId) {
   try {
     return await prisma.$queryRaw`SELECT * FROM employee_advances WHERE emp_id = ${empId} AND status = 'PENDING'`;
@@ -894,7 +909,7 @@ export async function GET(request) {
         const savedAdvance = hasExisting && existing.advance_deduction != null ? parseFloat(existing.advance_deduction) : derived.advance_deduction;
         const savedNet = hasExisting && existing.net_salary != null ? parseFloat(existing.net_salary) : monthNet;
         const savedPerDay = hasExisting && existing.deduction_per_day != null ? parseFloat(existing.deduction_per_day) : derived.deduction_per_day;
-        const savedDuration = existing?.salary_duration || 'Monthly';
+        const savedDuration = parseDurationNotes(existing?.notes, existing?.salary_duration);
 
         result.push(attachBalanceFields({
           payroll_id: existing?.payroll_id ?? null,
@@ -990,7 +1005,7 @@ export async function GET(request) {
         other_deduction: parseFloat(r.other_deduction || 0),
         net_salary: parseFloat(r.net_salary || 0),
         status: r.status,
-        salary_duration: r.salary_duration || 'Monthly',
+        salary_duration: parseDurationNotes(r.notes, r.salary_duration),
         payment_date: r.payment_date,
         notes: r.notes,
         created_at: r.created_at,
@@ -1865,7 +1880,8 @@ export async function PUT(request) {
     }
 
     const durationVal = (salary_duration || 'Monthly').replace(/'/g, "''");
-    const notesText = notes ? notes.replace(/'/g, "''") : '';
+    const notesEncoded = encodeDurationNotes(notes, durationVal);
+    const notesText = notesEncoded ? notesEncoded.replace(/'/g, "''") : '';
     const payDate = payment_date ? `'${payment_date}'` : 'NULL';
 
     let updateFields;
@@ -1921,31 +1937,69 @@ export async function PUT(request) {
     }
 
     if (targetPayrollId) {
-      await prisma.$executeRawUnsafe(`
-        UPDATE payrolls
-        SET ${updateFields},
-            status = '${status || 'PENDING'}',
-            payment_date = ${payDate},
-            notes = '${notesText}',
-            updated_at = NOW()
-        WHERE payroll_id = ${targetPayrollId}
-      `);
+      try {
+        await prisma.$executeRawUnsafe(`
+          UPDATE payrolls
+          SET ${updateFields},
+              status = '${status || 'PENDING'}',
+              payment_date = ${payDate},
+              notes = '${notesText}',
+              updated_at = NOW()
+          WHERE payroll_id = ${targetPayrollId}
+        `);
+      } catch (err) {
+        if (err.message && err.message.includes('salary_duration')) {
+          const fallbackFields = updateFields.replace(/,\s*salary_duration\s*=\s*'[^']*'/g, '');
+          await prisma.$executeRawUnsafe(`
+            UPDATE payrolls
+            SET ${fallbackFields},
+                status = '${status || 'PENDING'}',
+                payment_date = ${payDate},
+                notes = '${notesText}',
+                updated_at = NOW()
+            WHERE payroll_id = ${targetPayrollId}
+          `);
+        } else {
+          throw err;
+        }
+      }
     } else {
       // INSERT new payroll record!
-      await prisma.$executeRawUnsafe(`
-        INSERT INTO payrolls (
-          emp_id, month, year, basic_salary, total_days, days_present, leaves_taken, absents_taken,
-          allowed_leaves, allowed_absents, excess_leaves, excess_absents, deduction_per_day, total_deduction, advance_deduction,
-          bonus, other_deduction, net_salary, salary_duration, status, payment_date, notes, created_at, updated_at
-        ) VALUES (
-          ${targetEmpId}, ${targetMonth}, ${targetYear}, ${sal},
-          ${td}, ${workedDays},
-          ${lv}, 0, 0, 0, 0, 0,
-          ${Math.round(perDay * 100) / 100}, ${Math.round(adv * 100) / 100},
-          ${adv}, 0, 0, ${Math.round(calcNet * 100) / 100},
-          '${durationVal}', '${status || 'PENDING'}', ${payDate}, '${notesText}', NOW(), NOW()
-        )
-      `);
+      try {
+        await prisma.$executeRawUnsafe(`
+          INSERT INTO payrolls (
+            emp_id, month, year, basic_salary, total_days, days_present, leaves_taken, absents_taken,
+            allowed_leaves, allowed_absents, excess_leaves, excess_absents, deduction_per_day, total_deduction, advance_deduction,
+            bonus, other_deduction, net_salary, salary_duration, status, payment_date, notes, created_at, updated_at
+          ) VALUES (
+            ${targetEmpId}, ${targetMonth}, ${targetYear}, ${sal},
+            ${td}, ${workedDays},
+            ${lv}, 0, 0, 0, 0, 0,
+            ${Math.round(perDay * 100) / 100}, ${Math.round(adv * 100) / 100},
+            ${adv}, 0, 0, ${Math.round(calcNet * 100) / 100},
+            '${durationVal}', '${status || 'PENDING'}', ${payDate}, '${notesText}', NOW(), NOW()
+          )
+        `);
+      } catch (err) {
+        if (err.message && err.message.includes('salary_duration')) {
+          await prisma.$executeRawUnsafe(`
+            INSERT INTO payrolls (
+              emp_id, month, year, basic_salary, total_days, days_present, leaves_taken, absents_taken,
+              allowed_leaves, allowed_absents, excess_leaves, excess_absents, deduction_per_day, total_deduction, advance_deduction,
+              bonus, other_deduction, net_salary, status, payment_date, notes, created_at, updated_at
+            ) VALUES (
+              ${targetEmpId}, ${targetMonth}, ${targetYear}, ${sal},
+              ${td}, ${workedDays},
+              ${lv}, 0, 0, 0, 0, 0,
+              ${Math.round(perDay * 100) / 100}, ${Math.round(adv * 100) / 100},
+              ${adv}, 0, 0, ${Math.round(calcNet * 100) / 100},
+              '${status || 'PENDING'}', ${payDate}, '${notesText}', NOW(), NOW()
+            )
+          `);
+        } else {
+          throw err;
+        }
+      }
       const inserted = await prisma.$queryRawUnsafe(`
         SELECT payroll_id FROM payrolls WHERE emp_id = ${targetEmpId} AND month = ${targetMonth} AND year = ${targetYear} LIMIT 1
       `);
