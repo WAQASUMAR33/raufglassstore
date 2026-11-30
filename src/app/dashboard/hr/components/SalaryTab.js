@@ -964,8 +964,67 @@ export default function SalaryTab({ view = 'sheet' }) {
   const advancesVersion = useHrRefreshVersion(HR_KEYS.advances);
   const { invalidatePayrollFlow } = useHrRefresh();
 
+  const displayPayrolls = useMemo(() => {
+    const list = isClearanceView
+      ? payrolls.filter((p) => p.status === 'PENDING' || p.status === 'PAID')
+      : payrolls;
+    const byEmp = new Map();
+    for (const p of list) {
+      const prev = byEmp.get(p.emp_id);
+      if (!prev) {
+        byEmp.set(p.emp_id, p);
+        continue;
+      }
+      const keepNew =
+        (p.status === 'PAID' && prev.status !== 'PAID') ||
+        ((p.payroll_id ?? 0) > (prev.payroll_id ?? 0));
+      if (keepNew) byEmp.set(p.emp_id, p);
+    }
+    return Array.from(byEmp.values());
+  }, [payrolls, isClearanceView]);
+
+  const pendingPayrolls = useMemo(
+    () => (isClearanceView ? displayPayrolls.filter((p) => p.status === 'PENDING') : displayPayrolls),
+    [displayPayrolls, isClearanceView]
+  );
+
+  const paidPayrolls = useMemo(
+    () => (isClearanceView ? displayPayrolls.filter((p) => p.status === 'PAID') : []),
+    [displayPayrolls, isClearanceView]
+  );
+
+  const clearedCount = useMemo(
+    () => (isClearanceView ? displayPayrolls.filter((p) => p.status === 'PAID').length : 0),
+    [displayPayrolls, isClearanceView]
+  );
+
+  const pendingCount = useMemo(() => payrolls.filter((p) => p.status === 'PENDING').length, [payrolls]);
+
+  const sheetTotals = useMemo(() => ({
+    grossEarned: pendingPayrolls.reduce((s, p) => s + resolveMonthGrossEarned(p), 0),
+    net: pendingPayrolls.reduce((s, p) => s + resolveMonthNetPay(p), 0),
+    basic: pendingPayrolls.reduce((s, p) => s + parseFloat(p.basic_salary || 0), 0),
+    pending: pendingPayrolls.filter((p) => p.status === 'PENDING').reduce((s, p) => s + resolveTotalPayable(p), 0),
+    paid: displayPayrolls.filter((p) => p.status === 'PAID').reduce((s, p) => s + resolveTotalPayable(p), 0),
+    prevBalance: pendingPayrolls.reduce((s, p) => s + parseFloat(p.previous_balance || 0), 0),
+    advanceDeducted: pendingPayrolls.reduce((s, p) => s + resolveSalaryAdvanceApplied(p), 0),
+    advanceWithSalary: displayPayrolls.reduce((s, p) => s + parseFloat(p.advance_with_salary || 0), 0),
+    advanceThisMonth: pendingPayrolls.reduce((s, p) => s + parseFloat(p.advance_this_month || p.advance_deduction || 0), 0),
+    bonusTotal: displayPayrolls.reduce((s, p) => s + parseFloat(p.bonus || 0), 0),
+    extraDedTotal: displayPayrolls.reduce((s, p) => s + parseFloat(p.other_deduction || 0), 0),
+    attDedTotal: displayPayrolls.reduce((s, p) => s + resolveMonthAttDedDisplay(p, month, year), 0),
+    totalPayable: pendingPayrolls.reduce((s, p) => s + resolveTotalPayable(p), 0),
+  }), [displayPayrolls, pendingPayrolls, month, year]);
+
+  const pendingAdvancesTotal = useMemo(
+    () => advances.filter((a) => a.status === 'PENDING').reduce((s, a) => s + parseFloat(a.amount || 0), 0),
+    [advances]
+  );
+
   // ─── Simple salary helpers for sheet view ───
-  const calcSimpleSalary = useCallback(({ salary, totalDays, leaves, advance }) => {
+  const calcSimpleSalary = useCallback((item) => {
+    if (!item) return 0;
+    const { salary, totalDays, leaves, advance } = item;
     const days = Math.max(1, parseFloat(totalDays) || 1);
     const perDay = parseFloat(salary || 0) / days;
     const worked = Math.max(0, days - (parseFloat(leaves) || 0));
@@ -984,6 +1043,7 @@ export default function SalaryTab({ view = 'sheet' }) {
   }, [advances]);
 
   const getDefaultAdvance = useCallback((p) => {
+    if (!p) return 0;
     const saved = parseFloat(p.advance_deduction || 0);
     if (saved > 0.009) return saved;
     if (p.status !== 'PAID') {
@@ -993,6 +1053,7 @@ export default function SalaryTab({ view = 'sheet' }) {
   }, [pendingAdvByEmp]);
 
   const getRowEdit = useCallback((p) => {
+    if (!p) return { duration: 'Monthly', totalDays: 30, leaves: 0, salary: 0, advance: 0 };
     const key = p.payroll_id ?? p.emp_id;
     if (rowEdits[key]) return rowEdits[key];
     const duration = p.salary_duration || 'Monthly';
@@ -1012,6 +1073,7 @@ export default function SalaryTab({ view = 'sheet' }) {
   }, [rowEdits, getDefaultAdvance, month, year]);
 
   const handleDurationChange = useCallback((p, newDuration) => {
+    if (!p) return;
     const key = p.payroll_id ?? p.emp_id;
     const current = getRowEdit(p);
     let newDays = current.totalDays;
@@ -1033,6 +1095,7 @@ export default function SalaryTab({ view = 'sheet' }) {
   }, [getRowEdit, month, year]);
 
   const setRowField = useCallback((p, field, value) => {
+    if (!p) return;
     const key = p.payroll_id ?? p.emp_id;
     const current = getRowEdit(p);
     setRowEdits((prev) => ({
@@ -1046,6 +1109,7 @@ export default function SalaryTab({ view = 'sheet' }) {
   }, [getRowEdit]);
 
   const saveSimpleRow = useCallback(async (p) => {
+    if (!p) return;
     const key = p.payroll_id ?? p.emp_id;
     const edit = getRowEdit(p);
     setSavingRowId(key);
@@ -1579,63 +1643,6 @@ export default function SalaryTab({ view = 'sheet' }) {
     setTimeout(() => w.print(), 400);
   }
 
-  const displayPayrolls = useMemo(() => {
-    const list = isClearanceView
-      ? payrolls.filter((p) => p.status === 'PENDING' || p.status === 'PAID')
-      : payrolls;
-    const byEmp = new Map();
-    for (const p of list) {
-      const prev = byEmp.get(p.emp_id);
-      if (!prev) {
-        byEmp.set(p.emp_id, p);
-        continue;
-      }
-      const keepNew =
-        (p.status === 'PAID' && prev.status !== 'PAID') ||
-        ((p.payroll_id ?? 0) > (prev.payroll_id ?? 0));
-      if (keepNew) byEmp.set(p.emp_id, p);
-    }
-    return Array.from(byEmp.values());
-  }, [payrolls, isClearanceView]);
-
-  const pendingPayrolls = useMemo(
-    () => (isClearanceView ? displayPayrolls.filter((p) => p.status === 'PENDING') : displayPayrolls),
-    [displayPayrolls, isClearanceView]
-  );
-
-  const paidPayrolls = useMemo(
-    () => (isClearanceView ? displayPayrolls.filter((p) => p.status === 'PAID') : []),
-    [displayPayrolls, isClearanceView]
-  );
-
-  const clearedCount = useMemo(
-    () => (isClearanceView ? displayPayrolls.filter((p) => p.status === 'PAID').length : 0),
-    [displayPayrolls, isClearanceView]
-  );
-
-  const pendingCount = useMemo(() => payrolls.filter((p) => p.status === 'PENDING').length, [payrolls]);
-
-  const sheetTotals = useMemo(() => ({
-    grossEarned: pendingPayrolls.reduce((s, p) => s + resolveMonthGrossEarned(p), 0),
-    net: pendingPayrolls.reduce((s, p) => s + resolveMonthNetPay(p), 0),
-    basic: pendingPayrolls.reduce((s, p) => s + parseFloat(p.basic_salary || 0), 0),
-    pending: pendingPayrolls.filter((p) => p.status === 'PENDING').reduce((s, p) => s + resolveTotalPayable(p), 0),
-    paid: displayPayrolls.filter((p) => p.status === 'PAID').reduce((s, p) => s + resolveTotalPayable(p), 0),
-    prevBalance: pendingPayrolls.reduce((s, p) => s + parseFloat(p.previous_balance || 0), 0),
-    advanceDeducted: pendingPayrolls.reduce((s, p) => s + resolveSalaryAdvanceApplied(p), 0),
-    advanceWithSalary: displayPayrolls.reduce((s, p) => s + parseFloat(p.advance_with_salary || 0), 0),
-    advanceThisMonth: pendingPayrolls.reduce((s, p) => s + parseFloat(p.advance_this_month || p.advance_deduction || 0), 0),
-    bonusTotal: displayPayrolls.reduce((s, p) => s + parseFloat(p.bonus || 0), 0),
-    extraDedTotal: displayPayrolls.reduce((s, p) => s + parseFloat(p.other_deduction || 0), 0),
-    attDedTotal: displayPayrolls.reduce((s, p) => s + resolveMonthAttDedDisplay(p, month, year), 0),
-    totalPayable: pendingPayrolls.reduce((s, p) => s + resolveTotalPayable(p), 0),
-  }), [displayPayrolls, pendingPayrolls]);
-
-  const pendingAdvancesTotal = useMemo(
-    () => advances.filter((a) => a.status === 'PENDING').reduce((s, a) => s + parseFloat(a.amount || 0), 0),
-    [advances]
-  );
-
   const showInternalStats = isSheetView || isClearanceView || isReceiptView;
   const showPayrollTable = true;
 
@@ -1700,7 +1707,7 @@ export default function SalaryTab({ view = 'sheet' }) {
                 label={isClearanceView ? 'Advance cut' : 'Advances this month'}
                 value={fmtAmt(
                   isSheetView
-                    ? displayPayrolls.reduce((s, p) => s + (parseFloat(getRowEdit(p).advance) || 0), 0)
+                    ? displayPayrolls.reduce((s, p) => s + (parseFloat(getRowEdit(p)?.advance) || 0), 0)
                     : sheetTotals.advanceDeducted
                 )}
                 accent="#b45309"
@@ -2322,7 +2329,7 @@ export default function SalaryTab({ view = 'sheet' }) {
                         Total advance: <Box component="span" sx={{ fontWeight: 800, color: '#b45309' }}>
                           {fmtAmt(displayPayrolls.reduce((s, p) => {
                             const e = getRowEdit(p);
-                            return s + (parseFloat(e.advance) || 0);
+                            return s + (parseFloat(e?.advance) || 0);
                           }, 0))}
                         </Box>
                       </Typography>
