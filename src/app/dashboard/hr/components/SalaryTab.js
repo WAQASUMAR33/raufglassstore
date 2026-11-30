@@ -7,6 +7,7 @@ import {
   Chip, Snackbar,
   Dialog, DialogTitle, DialogContent, DialogActions, Alert,
   IconButton, Tooltip, CircularProgress, Stack, Autocomplete, ToggleButton, ToggleButtonGroup, Divider,
+  Select, MenuItem,
 } from '@mui/material';
 import {
   CheckCircle, Print, ChevronLeft, ChevronRight,
@@ -994,50 +995,80 @@ export default function SalaryTab({ view = 'sheet' }) {
   const getRowEdit = useCallback((p) => {
     const key = p.payroll_id ?? p.emp_id;
     if (rowEdits[key]) return rowEdits[key];
+    const duration = p.salary_duration || 'Monthly';
+    let defaultTotalDays = parseInt(p.total_days || 30, 10);
+    if (!p.payroll_id) {
+      if (duration === 'Weekly') defaultTotalDays = 7;
+      else if (duration === 'Daily') defaultTotalDays = 1;
+      else defaultTotalDays = parseInt(p.total_days || getDaysInMonth(month, year) || 30, 10);
+    }
     return {
-      totalDays: parseInt(p.total_days || 30, 10),
+      duration,
+      totalDays: defaultTotalDays,
       leaves: parseFloat(p.leaves_taken ?? p.leave_days ?? 0),
       salary: parseFloat(p.basic_salary || 0),
       advance: getDefaultAdvance(p),
     };
-  }, [rowEdits, getDefaultAdvance]);
+  }, [rowEdits, getDefaultAdvance, month, year]);
+
+  const handleDurationChange = useCallback((p, newDuration) => {
+    const key = p.payroll_id ?? p.emp_id;
+    const current = getRowEdit(p);
+    let newDays = current.totalDays;
+    if (newDuration === 'Weekly') {
+      newDays = 7;
+    } else if (newDuration === 'Daily') {
+      newDays = 1;
+    } else if (newDuration === 'Monthly') {
+      newDays = getDaysInMonth(month, year) || 30;
+    }
+    setRowEdits((prev) => ({
+      ...prev,
+      [key]: {
+        ...current,
+        duration: newDuration,
+        totalDays: newDays,
+      },
+    }));
+  }, [getRowEdit, month, year]);
 
   const setRowField = useCallback((p, field, value) => {
     const key = p.payroll_id ?? p.emp_id;
-    setRowEdits((prev) => {
-      const existing = prev[key] || {
-        totalDays: parseInt(p.total_days || 30, 10),
-        leaves: parseFloat(p.leaves_taken ?? p.leave_days ?? 0),
-        salary: parseFloat(p.basic_salary || 0),
-        advance: getDefaultAdvance(p),
-      };
-      return { ...prev, [key]: { ...existing, [field]: value } };
-    });
-  }, [getDefaultAdvance]);
+    const current = getRowEdit(p);
+    setRowEdits((prev) => ({
+      ...prev,
+      [key]: {
+        ...current,
+        ...(prev[key] || {}),
+        [field]: value,
+      },
+    }));
+  }, [getRowEdit]);
 
   const saveSimpleRow = useCallback(async (p) => {
     const key = p.payroll_id ?? p.emp_id;
-    const edit = rowEdits[key];
-    if (!edit || !p.payroll_id) {
-      showSnack('No changes to save or missing payroll ID', 'warning');
-      return;
-    }
+    const edit = getRowEdit(p);
     setSavingRowId(key);
     try {
       const res = await fetch('/api/payroll', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          payroll_id: p.payroll_id,
+          payroll_id: p.payroll_id || undefined,
+          emp_id: p.emp_id,
+          month,
+          year,
           basic_salary: edit.salary,
           total_days: edit.totalDays,
           leaves_taken: edit.leaves,
           advance_deduction: edit.advance,
+          salary_duration: edit.duration || 'Monthly',
           status: p.status || 'PENDING',
           simple_mode: true,
         }),
       });
-      if (!res.ok) throw new Error('Save failed');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Save failed');
       showSnack(`Salary saved for ${p.employee?.emp_name || 'employee'}`);
       setRowEdits((prev) => { const n = { ...prev }; delete n[key]; return n; });
       invalidatePayrollFlow();
@@ -1046,27 +1077,29 @@ export default function SalaryTab({ view = 'sheet' }) {
     } finally {
       setSavingRowId(null);
     }
-  }, [rowEdits, invalidatePayrollFlow]);
+  }, [getRowEdit, month, year, invalidatePayrollFlow]);
 
   const saveAllSimpleRows = useCallback(async () => {
-    const keys = Object.keys(rowEdits);
-    if (keys.length === 0) { showSnack('No changes to save', 'info'); return; }
+    const list = displayPayrolls || [];
+    if (list.length === 0) { showSnack('No employees to save', 'info'); return; }
     setSavingRowId('all');
     let saved = 0;
-    for (const p of payrolls) {
-      const key = p.payroll_id ?? p.emp_id;
-      const edit = rowEdits[key];
-      if (!edit || !p.payroll_id) continue;
+    for (const p of list) {
+      const edit = getRowEdit(p);
       try {
         const res = await fetch('/api/payroll', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            payroll_id: p.payroll_id,
+            payroll_id: p.payroll_id || undefined,
+            emp_id: p.emp_id,
+            month,
+            year,
             basic_salary: edit.salary,
             total_days: edit.totalDays,
             leaves_taken: edit.leaves,
             advance_deduction: edit.advance,
+            salary_duration: edit.duration || 'Monthly',
             status: p.status || 'PENDING',
             simple_mode: true,
           }),
@@ -1078,7 +1111,7 @@ export default function SalaryTab({ view = 'sheet' }) {
     setRowEdits({});
     invalidatePayrollFlow();
     setSavingRowId(null);
-  }, [rowEdits, invalidatePayrollFlow]);
+  }, [displayPayrolls, getRowEdit, month, year, invalidatePayrollFlow]);
 
   useEffect(() => {
     if (!isSheetView) return;
@@ -1756,7 +1789,7 @@ export default function SalaryTab({ view = 'sheet' }) {
                     ? 'Basic = monthly rate · Earned = paid days × (Basic ÷ days in month) · Att Ded = Basic − earned · Acct Bal = before clearance · Acct After = account after salary recovery · Net Pay = Earned − adv recovered · Total Pay = cash due now.'
                     : 'Formula: Per Day = Salary ÷ Total Days · Calculated Salary = (Per Day × (Total Days − Leaves)) − Advance'}
                 </Typography>
-                {isSheetView && Object.keys(rowEdits).length > 0 && (
+                {isSheetView && displayPayrolls.length > 0 && (
                   <Button
                     size="small"
                     variant="contained"
@@ -1773,7 +1806,7 @@ export default function SalaryTab({ view = 'sheet' }) {
                       '&:hover': { bgcolor: '#047857' },
                     }}
                   >
-                    Save All ({Object.keys(rowEdits).length})
+                    {Object.keys(rowEdits).length > 0 ? `Save All (${Object.keys(rowEdits).length})` : 'Save All'}
                   </Button>
                 )}
               </Stack>
@@ -1838,6 +1871,7 @@ export default function SalaryTab({ view = 'sheet' }) {
                         </TableCell>
                         {isSheetView ? (
                           <>
+                            <TableCell align="center" sx={{ ...thSx, minWidth: 105 }}>Duration</TableCell>
                             <TableCell align="center" sx={{ ...thSx, minWidth: 90 }}>Total Days</TableCell>
                             <TableCell align="center" sx={{ ...thSx, bgcolor: '#ea580c', minWidth: 80 }}>Leaves</TableCell>
                             <TableCell align="right" sx={{ ...thSx, minWidth: 110 }}>Salary</TableCell>
@@ -1933,6 +1967,26 @@ export default function SalaryTab({ view = 'sheet' }) {
                             </TableCell>
                             {isSheetView ? (
                               <>
+                                {/* Duration (dropdown) */}
+                                <TableCell align="center" sx={{ borderBottom: '1px solid #eef2f6' }}>
+                                  <Select
+                                    size="small"
+                                    value={edit.duration || 'Monthly'}
+                                    onChange={(e) => handleDurationChange(p, e.target.value)}
+                                    sx={{
+                                      fontSize: '0.8rem',
+                                      fontWeight: 700,
+                                      height: 34,
+                                      minWidth: 95,
+                                      bgcolor: '#fff',
+                                      '& .MuiSelect-select': { py: 0.5, px: 1 },
+                                    }}
+                                  >
+                                    <MenuItem value="Monthly" sx={{ fontSize: '0.8rem', fontWeight: 600 }}>Monthly</MenuItem>
+                                    <MenuItem value="Weekly" sx={{ fontSize: '0.8rem', fontWeight: 600 }}>Weekly</MenuItem>
+                                    <MenuItem value="Daily" sx={{ fontSize: '0.8rem', fontWeight: 600 }}>Daily</MenuItem>
+                                  </Select>
+                                </TableCell>
                                 {/* Total Days (editable) */}
                                 <TableCell align="center" sx={{ borderBottom: '1px solid #eef2f6' }}>
                                   <TextField
@@ -1941,7 +1995,7 @@ export default function SalaryTab({ view = 'sheet' }) {
                                     value={edit.totalDays}
                                     onChange={(e) => setRowField(p, 'totalDays', e.target.value)}
                                     sx={editInputSx}
-                                    inputProps={{ min: 1, max: 31, step: 1 }}
+                                    inputProps={{ min: 1, max: 365, step: 1 }}
                                   />
                                 </TableCell>
                                 {/* Leaves (editable) */}
@@ -2000,16 +2054,16 @@ export default function SalaryTab({ view = 'sheet' }) {
                                 </TableCell>
                                 {/* Save button */}
                                 <TableCell align="center" sx={{ borderBottom: '1px solid #eef2f6' }}>
-                                  <Tooltip title={hasEdits ? 'Save changes' : 'No changes'}>
+                                  <Tooltip title={hasEdits || !p.payroll_id ? 'Save changes' : 'Saved (click to re-save)'}>
                                     <span>
                                       <IconButton
                                         size="small"
-                                        disabled={!hasEdits || savingRowId === rowKey || savingRowId === 'all'}
+                                        disabled={savingRowId === rowKey || savingRowId === 'all'}
                                         onClick={() => saveSimpleRow(p)}
                                         sx={{
-                                          bgcolor: hasEdits ? '#059669' : '#e2e8f0',
-                                          color: hasEdits ? '#fff' : '#94a3b8',
-                                          '&:hover': { bgcolor: hasEdits ? '#047857' : '#e2e8f0' },
+                                          bgcolor: hasEdits || !p.payroll_id ? '#059669' : '#047857',
+                                          color: '#fff',
+                                          '&:hover': { bgcolor: '#065f46' },
                                           width: 32,
                                           height: 32,
                                         }}

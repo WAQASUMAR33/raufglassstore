@@ -885,16 +885,27 @@ export async function GET(request) {
         const advanceSplit = splitPendingAdvances(pendingAdvances, month, year);
         const monthNet = parseFloat(derived.net_salary || 0);
 
+        const hasExisting = !!existing;
+        const savedBasic = hasExisting && existing.basic_salary != null ? parseFloat(existing.basic_salary) : parseFloat(emp.basic_salary || 0);
+        const savedTotalDays = hasExisting && existing.total_days != null ? existing.total_days : agg.total_days;
+        const savedPresentDays = hasExisting && existing.days_present != null ? parseFloat(existing.days_present) : agg.days_present;
+        const savedLeaves = hasExisting && existing.leaves_taken != null ? parseFloat(existing.leaves_taken) : agg.leaves_taken;
+        const savedAbsents = hasExisting && existing.absents_taken != null ? parseFloat(existing.absents_taken) : agg.absents_taken;
+        const savedAdvance = hasExisting && existing.advance_deduction != null ? parseFloat(existing.advance_deduction) : derived.advance_deduction;
+        const savedNet = hasExisting && existing.net_salary != null ? parseFloat(existing.net_salary) : monthNet;
+        const savedPerDay = hasExisting && existing.deduction_per_day != null ? parseFloat(existing.deduction_per_day) : derived.deduction_per_day;
+        const savedDuration = existing?.salary_duration || 'Monthly';
+
         result.push(attachBalanceFields({
           payroll_id: existing?.payroll_id ?? null,
           emp_id: emp.emp_id,
           month,
           year,
-          basic_salary: parseFloat(emp.basic_salary || 0),
-          total_days: agg.total_days,
-          days_present: agg.days_present,
-          leaves_taken: agg.leaves_taken,
-          absents_taken: agg.absents_taken,
+          basic_salary: savedBasic,
+          total_days: savedTotalDays,
+          days_present: savedPresentDays,
+          leaves_taken: savedLeaves,
+          absents_taken: savedAbsents,
           present_days: agg.present_days,
           leave_days: agg.leave_days,
           absent_days: agg.absent_days,
@@ -905,15 +916,17 @@ export async function GET(request) {
           allowed_absents: allowedAbsents,
           excess_leaves: derived.excess_leaves,
           excess_absents: derived.excess_absents,
-          deduction_per_day: derived.deduction_per_day,
+          deduction_per_day: savedPerDay,
           total_deduction: derived.total_deduction,
-          advance_deduction: derived.advance_deduction,
-          bonus: derived.bonus,
-          other_deduction: derived.other_deduction,
+          advance_deduction: savedAdvance,
+          bonus: existing?.bonus != null ? parseFloat(existing.bonus) : derived.bonus,
+          other_deduction: existing?.other_deduction != null ? parseFloat(existing.other_deduction) : derived.other_deduction,
           gross_earned: derived.gross_earned,
-          net_salary: monthNet,
+          net_salary: savedNet,
+          salary_duration: savedDuration,
           status: existing?.status || 'PENDING',
           payment_date: existing?.payment_date ?? null,
+          notes: existing?.notes || null,
           employee: {
             emp_id: emp.emp_id,
             emp_name: emp.emp_name,
@@ -977,6 +990,7 @@ export async function GET(request) {
         other_deduction: parseFloat(r.other_deduction || 0),
         net_salary: parseFloat(r.net_salary || 0),
         status: r.status,
+        salary_duration: r.salary_duration || 'Monthly',
         payment_date: r.payment_date,
         notes: r.notes,
         created_at: r.created_at,
@@ -1798,6 +1812,9 @@ export async function PUT(request) {
     const body = await request.json();
     const {
       payroll_id,
+      emp_id,
+      month,
+      year,
       basic_salary,
       total_days,
       days_present,
@@ -1811,29 +1828,57 @@ export async function PUT(request) {
       status,
       payment_date,
       notes,
+      salary_duration,
       simple_mode,
     } = body;
-    if (!payroll_id) return NextResponse.json({ error: 'payroll_id required' }, { status: 400 });
 
-    const payrollRow = await prisma.$queryRawUnsafe(`
-      SELECT month, year FROM payrolls WHERE payroll_id = ${parseInt(payroll_id, 10)} LIMIT 1
-    `);
-    const row = payrollRow?.[0];
-    if (!row) return NextResponse.json({ error: 'Payroll not found' }, { status: 404 });
+    let targetPayrollId = payroll_id ? parseInt(payroll_id, 10) : null;
+    let targetEmpId = emp_id ? parseInt(emp_id, 10) : null;
+    let targetMonth = month ? parseInt(month, 10) : null;
+    let targetYear = year ? parseInt(year, 10) : null;
 
+    if (targetPayrollId) {
+      const payrollRow = await prisma.$queryRawUnsafe(`
+        SELECT payroll_id, emp_id, month, year FROM payrolls WHERE payroll_id = ${targetPayrollId} LIMIT 1
+      `);
+      const row = payrollRow?.[0];
+      if (row) {
+        targetEmpId = row.emp_id;
+        targetMonth = row.month;
+        targetYear = row.year;
+      } else {
+        targetPayrollId = null;
+      }
+    }
+
+    if (!targetPayrollId && targetEmpId && targetMonth && targetYear) {
+      const existingRow = await prisma.$queryRawUnsafe(`
+        SELECT payroll_id FROM payrolls WHERE emp_id = ${targetEmpId} AND month = ${targetMonth} AND year = ${targetYear} LIMIT 1
+      `);
+      if (existingRow && existingRow.length > 0) {
+        targetPayrollId = existingRow[0].payroll_id;
+      }
+    }
+
+    if (!targetPayrollId && (!targetEmpId || !targetMonth || !targetYear)) {
+      return NextResponse.json({ error: 'payroll_id or (emp_id, month, year) required' }, { status: 400 });
+    }
+
+    const durationVal = (salary_duration || 'Monthly').replace(/'/g, "''");
     const notesText = notes ? notes.replace(/'/g, "''") : '';
     const payDate = payment_date ? `'${payment_date}'` : 'NULL';
 
     let updateFields;
+    let sal = parseFloat(basic_salary) || 0;
+    let td = Math.max(1, parseInt(total_days, 10) || 30);
+    let lv = Math.max(0, parseFloat(leaves_taken) || 0);
+    let adv = Math.max(0, parseFloat(advance_deduction) || 0);
+    let perDay = sal / td;
+    let workedDays = Math.max(0, td - lv);
+    let calcNet = Math.max(0, perDay * workedDays - adv);
+
     if (simple_mode) {
       // Simple manual calculation: (salary / total_days) × (total_days - leaves) - advance
-      const sal = parseFloat(basic_salary) || 0;
-      const td = Math.max(1, parseInt(total_days, 10) || 30);
-      const lv = Math.max(0, parseFloat(leaves_taken) || 0);
-      const adv = Math.max(0, parseFloat(advance_deduction) || 0);
-      const perDay = sal / td;
-      const workedDays = Math.max(0, td - lv);
-      const calcNet = Math.max(0, perDay * workedDays - adv);
       updateFields = `
           basic_salary = ${sal},
           total_days = ${td},
@@ -1841,16 +1886,24 @@ export async function PUT(request) {
           leaves_taken = ${lv},
           absents_taken = 0,
           advance_deduction = ${adv},
+          salary_duration = '${durationVal}',
           net_salary = ${Math.round(calcNet * 100) / 100},
           deduction_per_day = ${Math.round(perDay * 100) / 100},
           total_deduction = ${Math.round(adv * 100) / 100},
           bonus = 0,
           other_deduction = 0`;
     } else {
-      const derived = calcPayroll(buildPayrollCalcInput(body, row.month, row.year));
+      const derived = calcPayroll(buildPayrollCalcInput(body, targetMonth, targetYear));
+      sal = parseFloat(basic_salary) || 0;
+      td = parseInt(total_days, 10) || 30;
+      workedDays = derived.days_present;
+      lv = derived.leaves_taken;
+      adv = derived.advance_deduction;
+      perDay = derived.deduction_per_day;
+      calcNet = derived.net_salary;
       updateFields = `
-          basic_salary = ${parseFloat(basic_salary) || 0},
-          total_days = ${parseInt(total_days, 10) || 30},
+          basic_salary = ${sal},
+          total_days = ${td},
           days_present = ${derived.days_present},
           leaves_taken = ${derived.leaves_taken},
           absents_taken = ${derived.absents_taken},
@@ -1861,30 +1914,53 @@ export async function PUT(request) {
           deduction_per_day = ${derived.deduction_per_day},
           total_deduction = ${derived.total_deduction},
           advance_deduction = ${derived.advance_deduction},
+          salary_duration = '${durationVal}',
           bonus = ${derived.bonus},
           other_deduction = ${derived.other_deduction},
           net_salary = ${derived.net_salary}`;
     }
 
-    await prisma.$executeRawUnsafe(`
-      UPDATE payrolls
-      SET ${updateFields},
-          status = '${status || 'PENDING'}',
-          payment_date = ${payDate},
-          notes = '${notesText}',
-          updated_at = NOW()
-      WHERE payroll_id = ${parseInt(payroll_id, 10)}
-    `);
+    if (targetPayrollId) {
+      await prisma.$executeRawUnsafe(`
+        UPDATE payrolls
+        SET ${updateFields},
+            status = '${status || 'PENDING'}',
+            payment_date = ${payDate},
+            notes = '${notesText}',
+            updated_at = NOW()
+        WHERE payroll_id = ${targetPayrollId}
+      `);
+    } else {
+      // INSERT new payroll record!
+      await prisma.$executeRawUnsafe(`
+        INSERT INTO payrolls (
+          emp_id, month, year, basic_salary, total_days, days_present, leaves_taken, absents_taken,
+          allowed_leaves, allowed_absents, excess_leaves, excess_absents, deduction_per_day, total_deduction, advance_deduction,
+          bonus, other_deduction, net_salary, salary_duration, status, payment_date, notes, created_at, updated_at
+        ) VALUES (
+          ${targetEmpId}, ${targetMonth}, ${targetYear}, ${sal},
+          ${td}, ${workedDays},
+          ${lv}, 0, 0, 0, 0, 0,
+          ${Math.round(perDay * 100) / 100}, ${Math.round(adv * 100) / 100},
+          ${adv}, 0, 0, ${Math.round(calcNet * 100) / 100},
+          '${durationVal}', '${status || 'PENDING'}', ${payDate}, '${notesText}', NOW(), NOW()
+        )
+      `);
+      const inserted = await prisma.$queryRawUnsafe(`
+        SELECT payroll_id FROM payrolls WHERE emp_id = ${targetEmpId} AND month = ${targetMonth} AND year = ${targetYear} LIMIT 1
+      `);
+      targetPayrollId = inserted?.[0]?.payroll_id;
+    }
 
-    if (status === 'PAID') {
+    if (status === 'PAID' && targetPayrollId) {
       try {
-        const rows = await prisma.$queryRawUnsafe(`SELECT emp_id FROM payrolls WHERE payroll_id = ${parseInt(payroll_id, 10)}`);
+        const rows = await prisma.$queryRawUnsafe(`SELECT emp_id FROM payrolls WHERE payroll_id = ${targetPayrollId}`);
         if (rows && rows.length > 0) {
-          const emp_id = rows[0].emp_id;
+          const emp_id_val = rows[0].emp_id;
           await prisma.$executeRawUnsafe(`
             UPDATE employee_advances
-            SET status = 'DEDUCTED', payroll_id = ${parseInt(payroll_id, 10)}, updated_at = NOW()
-            WHERE emp_id = ${emp_id} AND status = 'PENDING'
+            SET status = 'DEDUCTED', payroll_id = ${targetPayrollId}, updated_at = NOW()
+            WHERE emp_id = ${emp_id_val} AND status = 'PENDING'
           `);
         }
       } catch (e) {
@@ -1892,7 +1968,7 @@ export async function PUT(request) {
       }
     }
 
-    return NextResponse.json({ success: true, payroll_id });
+    return NextResponse.json({ success: true, payroll_id: targetPayrollId });
   } catch (error) {
     console.error('Error in PUT /api/payroll:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });
