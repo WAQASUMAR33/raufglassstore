@@ -972,6 +972,25 @@ export default function SalaryTab({ view = 'sheet' }) {
     return Math.max(0, Math.round((gross - (parseFloat(advance) || 0)) * 100) / 100);
   }, []);
 
+  const pendingAdvByEmp = useMemo(() => {
+    const map = {};
+    for (const a of advances) {
+      if (a.status === 'PENDING') {
+        map[a.emp_id] = (map[a.emp_id] || 0) + parseFloat(a.amount || 0);
+      }
+    }
+    return map;
+  }, [advances]);
+
+  const getDefaultAdvance = useCallback((p) => {
+    const saved = parseFloat(p.advance_deduction || 0);
+    if (saved > 0.009) return saved;
+    if (p.status !== 'PAID') {
+      return pendingAdvByEmp[p.emp_id] || 0;
+    }
+    return 0;
+  }, [pendingAdvByEmp]);
+
   const getRowEdit = useCallback((p) => {
     const key = p.payroll_id ?? p.emp_id;
     if (rowEdits[key]) return rowEdits[key];
@@ -979,9 +998,9 @@ export default function SalaryTab({ view = 'sheet' }) {
       totalDays: parseInt(p.total_days || 30, 10),
       leaves: parseFloat(p.leaves_taken ?? p.leave_days ?? 0),
       salary: parseFloat(p.basic_salary || 0),
-      advance: parseFloat(p.advance_deduction || 0),
+      advance: getDefaultAdvance(p),
     };
-  }, [rowEdits]);
+  }, [rowEdits, getDefaultAdvance]);
 
   const setRowField = useCallback((p, field, value) => {
     const key = p.payroll_id ?? p.emp_id;
@@ -990,11 +1009,11 @@ export default function SalaryTab({ view = 'sheet' }) {
         totalDays: parseInt(p.total_days || 30, 10),
         leaves: parseFloat(p.leaves_taken ?? p.leave_days ?? 0),
         salary: parseFloat(p.basic_salary || 0),
-        advance: parseFloat(p.advance_deduction || 0),
+        advance: getDefaultAdvance(p),
       };
       return { ...prev, [key]: { ...existing, [field]: value } };
     });
-  }, []);
+  }, [getDefaultAdvance]);
 
   const saveSimpleRow = useCallback(async (p) => {
     const key = p.payroll_id ?? p.emp_id;
@@ -1630,7 +1649,13 @@ export default function SalaryTab({ view = 'sheet' }) {
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ mb: 2 }}>
           <StatMini
             label={isReceiptView ? 'Total paid' : isClearanceView ? 'Ready to pay' : 'This month net'}
-            value={fmtAmt(isReceiptView ? sheetTotals.paid : isClearanceView ? sheetTotals.totalPayable : sheetTotals.net)}
+            value={fmtAmt(
+              isReceiptView
+                ? sheetTotals.paid
+                : isClearanceView
+                  ? sheetTotals.totalPayable
+                  : displayPayrolls.reduce((s, p) => s + calcSimpleSalary(getRowEdit(p)), 0)
+            )}
             accent={isReceiptView ? '#059669' : AMBER}
             tint={isReceiptView ? '#dcfce7' : '#fef3c7'}
             icon={isReceiptView ? CheckCircle : Payments}
@@ -1640,7 +1665,11 @@ export default function SalaryTab({ view = 'sheet' }) {
               <StatMini label="From last month" value={fmtAmt(sheetTotals.prevBalance)} accent="#7c3aed" tint="#ede9fe" icon={AccountBalanceWallet} />
               <StatMini
                 label={isClearanceView ? 'Advance cut' : 'Advances this month'}
-                value={fmtAmt(sheetTotals.advanceDeducted)}
+                value={fmtAmt(
+                  isSheetView
+                    ? displayPayrolls.reduce((s, p) => s + (parseFloat(getRowEdit(p).advance) || 0), 0)
+                    : sheetTotals.advanceDeducted
+                )}
                 accent="#b45309"
                 tint="#fef3c7"
                 icon={AccountBalanceWallet}
