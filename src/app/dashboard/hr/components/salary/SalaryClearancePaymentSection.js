@@ -33,13 +33,16 @@ export default function SalaryClearancePaymentSection({
   const bank = parseFloat(clearForm.bank_amount || 0) || 0;
   const paying = cash + bank;
 
+  const selectedCashAcc = cashAccountsList.find((a) => String(a.cus_id) === clearForm.paid_from_account_id);
+  const selectedBankAcc = bankAccountsList.find((a) => String(a.cus_id) === clearForm.bank_account_id);
+
   return (
-    <Stack spacing={1.5}>
-      <Box sx={{ p: 1.5, borderRadius: '12px', bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+    <Stack spacing={1.25}>
+      <Box sx={{ p: 1.25, px: 2, borderRadius: '12px', bgcolor: '#ecfdf5', border: '1px solid #a7f3d0' }}>
+        <Stack direction="row" justifyContent="space-between" alignItems="center">
           <Box>
-            <Typography sx={{ fontSize: '0.7rem', fontWeight: 800, color: '#64748b', letterSpacing: '0.06em' }}>
-              TOTAL DUE NOW
+            <Typography sx={{ fontSize: '0.65rem', fontWeight: 800, color: '#065f46', letterSpacing: '0.06em' }}>
+              TOTAL AMOUNT DUE
             </Typography>
             <Typography sx={{ fontWeight: 900, fontSize: '1.25rem', color: '#047857' }}>{fmtAmt(due)}</Typography>
           </Box>
@@ -48,15 +51,12 @@ export default function SalaryClearancePaymentSection({
               size="small"
               variant="outlined"
               onClick={onFillFullAmount}
-              sx={{ textTransform: 'none', fontWeight: 700, borderRadius: '10px' }}
+              sx={{ textTransform: 'none', fontWeight: 700, borderRadius: '8px', py: 0.25, px: 1.25, borderColor: '#059669', color: '#047857' }}
             >
               Fill full due
             </Button>
           )}
         </Stack>
-        <Typography sx={{ fontSize: '0.75rem', color: '#64748b', mt: 1 }}>
-          Choose cash, bank, or split. Enter the amounts you pay — you can pay less than the full due if needed.
-        </Typography>
       </Box>
 
       <ToggleButtonGroup
@@ -83,29 +83,63 @@ export default function SalaryClearancePaymentSection({
       </ToggleButtonGroup>
 
       {(clearForm.paymentMethod === 'CASH' || clearForm.paymentMethod === 'PARTIAL') && (
-        <Autocomplete
-          options={cashAccountsList}
-          getOptionLabel={(o) => o.cus_name || ''}
-          isOptionEqualToValue={(a, b) => a?.cus_id === b?.cus_id}
-          value={cashAccountsList.find((a) => String(a.cus_id) === clearForm.paid_from_account_id) || null}
-          onChange={(_, val) => setClearForm((f) => ({ ...f, paid_from_account_id: val ? String(val.cus_id) : '' }))}
-          renderInput={(params) => (
-            <TextField {...params} label="Cash account" sx={fieldSx} />
+        <Box>
+          <Autocomplete
+            options={cashAccountsList}
+            getOptionLabel={(o) => `${o.cus_name || ''} (${fmtAmt(o.cus_balance ?? 0)})`}
+            isOptionEqualToValue={(a, b) => a?.cus_id === b?.cus_id}
+            value={selectedCashAcc || null}
+            onChange={(_, val) => setClearForm((f) => ({ ...f, paid_from_account_id: val ? String(val.cus_id) : '' }))}
+            renderOption={(props, o) => (
+              <li {...props} key={o.cus_id}>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ width: '100%' }}>
+                  <Typography sx={{ fontSize: '0.8125rem', fontWeight: 600 }}>{o.cus_name}</Typography>
+                  <Typography sx={{ fontSize: '0.8125rem', fontWeight: 800, color: parseFloat(o.cus_balance || 0) >= 0 ? '#059669' : '#dc2626' }}>
+                    {fmtAmt(o.cus_balance ?? 0)}
+                  </Typography>
+                </Stack>
+              </li>
+            )}
+            renderInput={(params) => (
+              <TextField {...params} label="Cash account" sx={fieldSx} />
+            )}
+          />
+          {selectedCashAcc && (
+            <Typography sx={{ fontSize: '0.72rem', color: '#059669', fontWeight: 700, mt: 0.35, px: 0.5 }}>
+              Balance: {fmtAmt(selectedCashAcc.cus_balance ?? 0)}
+            </Typography>
           )}
-        />
+        </Box>
       )}
 
       {(clearForm.paymentMethod === 'BANK' || clearForm.paymentMethod === 'PARTIAL') && (
-        <Autocomplete
-          options={bankAccountsList}
-          getOptionLabel={(o) => o.cus_name || ''}
-          isOptionEqualToValue={(a, b) => a?.cus_id === b?.cus_id}
-          value={bankAccountsList.find((a) => String(a.cus_id) === clearForm.bank_account_id) || null}
-          onChange={(_, val) => setClearForm((f) => ({ ...f, bank_account_id: val ? String(val.cus_id) : '' }))}
-          renderInput={(params) => (
-            <TextField {...params} label="Bank account" sx={fieldSx} />
+        <Box>
+          <Autocomplete
+            options={bankAccountsList}
+            getOptionLabel={(o) => `${o.cus_name || ''} (${fmtAmt(o.cus_balance ?? 0)})`}
+            isOptionEqualToValue={(a, b) => a?.cus_id === b?.cus_id}
+            value={selectedBankAcc || null}
+            onChange={(_, val) => setClearForm((f) => ({ ...f, bank_account_id: val ? String(val.cus_id) : '' }))}
+            renderOption={(props, o) => (
+              <li {...props} key={o.cus_id}>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ width: '100%' }}>
+                  <Typography sx={{ fontSize: '0.8125rem', fontWeight: 600 }}>{o.cus_name}</Typography>
+                  <Typography sx={{ fontSize: '0.8125rem', fontWeight: 800, color: parseFloat(o.cus_balance || 0) >= 0 ? '#059669' : '#dc2626' }}>
+                    {fmtAmt(o.cus_balance ?? 0)}
+                  </Typography>
+                </Stack>
+              </li>
+            )}
+            renderInput={(params) => (
+              <TextField {...params} label="Bank account" sx={fieldSx} />
+            )}
+          />
+          {selectedBankAcc && (
+            <Typography sx={{ fontSize: '0.72rem', color: '#059669', fontWeight: 700, mt: 0.35, px: 0.5 }}>
+              Balance: {fmtAmt(selectedBankAcc.cus_balance ?? 0)}
+            </Typography>
           )}
-        />
+        </Box>
       )}
 
       {clearForm.paymentMethod === 'CASH' && (

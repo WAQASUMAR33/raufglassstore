@@ -121,32 +121,63 @@ export default function EmployeeSalaryMonthBreakdown({
         </Box>
       )}
 
-      <Box
-        sx={{
-          p: 1.75,
-          borderRadius: '14px',
-          bgcolor: '#f8fafc',
-          border: '1px solid #e8edf4',
-        }}
-      >
-        <Typography sx={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', letterSpacing: '0.06em', mb: 1.25 }}>
-          DAYS BREAKDOWN · {attendance.monthDays} total days
-        </Typography>
-        <Stack direction="row" spacing={2} justifyContent="space-around" flexWrap="wrap" useFlexGap>
-          <AttBadge label="Worked" value={attendance.present} color="#15803d" />
-          <AttBadge label="Leave" value={attendance.leave} color="#ea580c" />
-          {parseFloat(attendance.absent || 0) > 0 && <AttBadge label="Absent" value={attendance.absent} color="#dc2626" />}
-          {parseFloat(attendance.half || 0) > 0 && <AttBadge label="Half" value={attendance.half} color="#ca8a04" />}
-          {attendance.unmarked !== '—' && parseFloat(attendance.unmarked || 0) > 0 && (
-            <AttBadge label="Not marked" value={attendance.unmarked} color="#64748b" />
-          )}
-        </Stack>
-        {attendance.hint && (
-          <Typography sx={{ fontSize: '0.75rem', color: '#b45309', fontWeight: 600, mt: 1.25, lineHeight: 1.45 }}>
-            {attendance.hint}
+      {compact ? (
+        <Box
+          sx={{
+            py: 1,
+            px: 1.5,
+            borderRadius: '10px',
+            bgcolor: '#f8fafc',
+            border: '1px solid #e8edf4',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 1,
+          }}
+        >
+          <Typography sx={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+            Period: <Box component="span" sx={{ fontWeight: 800, color: '#0f172a' }}>{attendance.monthDays} Days</Box>
           </Typography>
-        )}
-      </Box>
+          <Stack direction="row" spacing={0.75}>
+            <Box sx={{ px: 1, py: 0.25, borderRadius: '6px', bgcolor: '#dcfce7', color: '#15803d', fontSize: '0.72rem', fontWeight: 800 }}>
+              {attendance.present} Worked
+            </Box>
+            {parseFloat(attendance.leave || 0) > 0 && (
+              <Box sx={{ px: 1, py: 0.25, borderRadius: '6px', bgcolor: '#ffedd5', color: '#c2410c', fontSize: '0.72rem', fontWeight: 800 }}>
+                {attendance.leave} Leave
+              </Box>
+            )}
+          </Stack>
+        </Box>
+      ) : (
+        <Box
+          sx={{
+            p: 1.75,
+            borderRadius: '14px',
+            bgcolor: '#f8fafc',
+            border: '1px solid #e8edf4',
+          }}
+        >
+          <Typography sx={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', letterSpacing: '0.06em', mb: 1.25 }}>
+            DAYS BREAKDOWN · {attendance.monthDays} total days
+          </Typography>
+          <Stack direction="row" spacing={2} justifyContent="space-around" flexWrap="wrap" useFlexGap>
+            <AttBadge label="Worked" value={attendance.present} color="#15803d" />
+            <AttBadge label="Leave" value={attendance.leave} color="#ea580c" />
+            {parseFloat(attendance.absent || 0) > 0 && <AttBadge label="Absent" value={attendance.absent} color="#dc2626" />}
+            {parseFloat(attendance.half || 0) > 0 && <AttBadge label="Half" value={attendance.half} color="#ca8a04" />}
+            {attendance.unmarked !== '—' && parseFloat(attendance.unmarked || 0) > 0 && (
+              <AttBadge label="Not marked" value={attendance.unmarked} color="#64748b" />
+            )}
+          </Stack>
+          {attendance.hint && (
+            <Typography sx={{ fontSize: '0.75rem', color: '#b45309', fontWeight: 600, mt: 1.25, lineHeight: 1.45 }}>
+              {attendance.hint}
+            </Typography>
+          )}
+        </Box>
+      )}
 
       <Box sx={{ px: 0.5 }}>
         <Section title="SALARY THIS MONTH">
@@ -173,28 +204,30 @@ export default function EmployeeSalaryMonthBreakdown({
           </Section>
         )}
 
-        <Box
-          sx={{
-            mt: 2,
-            p: 2,
-            borderRadius: '16px',
-            bgcolor: '#ecfdf5',
-            border: '1px solid #6ee7b7',
-          }}
-        >
-          <Stack direction="row" justifyContent="space-between" alignItems="center">
-            <Typography sx={{ fontWeight: 900, fontSize: '1rem', color: '#065f46' }}>Pay now</Typography>
-            <Typography sx={{ fontWeight: 900, fontSize: '1.75rem', color: '#047857', fontFamily: 'ui-monospace, monospace' }}>
-              {fmtAmt(total)}
-            </Typography>
-          </Stack>
-          {Math.abs(parseFloat(data.afterPayment ?? 0)) >= 0.01 && (
-            <Typography sx={{ fontSize: '0.75rem', color: '#64748b', mt: 1 }}>
-              After pay: {afterAcct.title}
-              {afterAcct.tone !== 'clear' ? ` · ${afterAcct.amount}` : ''}
-            </Typography>
-          )}
-        </Box>
+        {!compact && (
+          <Box
+            sx={{
+              mt: 2,
+              p: 2,
+              borderRadius: '16px',
+              bgcolor: '#ecfdf5',
+              border: '1px solid #6ee7b7',
+            }}
+          >
+            <Stack direction="row" justifyContent="space-between" alignItems="center">
+              <Typography sx={{ fontWeight: 900, fontSize: '1rem', color: '#065f46' }}>Pay now</Typography>
+              <Typography sx={{ fontWeight: 900, fontSize: '1.75rem', color: '#047857', fontFamily: 'ui-monospace, monospace' }}>
+                {fmtAmt(total)}
+              </Typography>
+            </Stack>
+            {Math.abs(parseFloat(data.afterPayment ?? 0)) >= 0.01 && (
+              <Typography sx={{ fontSize: '0.75rem', color: '#64748b', mt: 1 }}>
+                After pay: {afterAcct.title}
+                {afterAcct.tone !== 'clear' ? ` · ${afterAcct.amount}` : ''}
+              </Typography>
+            )}
+          </Box>
+        )}
       </Box>
     </Stack>
   );

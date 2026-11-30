@@ -12,28 +12,38 @@ export function buildEmployeeMonthBreakdown(payroll, preview, clearForm = {}, ta
   const y = parseInt(payroll.year ?? tabYear, 10);
   const derived = preview.derived || {};
   const basic = parseFloat(payroll.basic_salary || 0);
-  const gross = parseFloat(derived.gross_earned ?? resolveMonthGrossEarned(payroll));
-  const excessAbs = parseFloat(derived.excess_absents ?? payroll.excess_absents ?? 0);
-  const excessLeave = parseFloat(derived.excess_leaves ?? payroll.excess_leaves ?? 0);
-  const extraAttPenalty = parseFloat(derived.total_deduction || 0);
-  const bonus = parseFloat(clearForm.bonus ?? payroll.bonus ?? 0);
-  const extraDed = parseFloat(clearForm.extra_deduction ?? payroll.other_deduction ?? 0);
-  const monthNet = parseFloat(derived.net_salary ?? 0);
-  const recovery = parseFloat(
-    preview.advanceAppliedThisMonth ?? preview.accountRecovery ?? preview.recoveryDeduction ?? 0
-  );
-  const prev = parseFloat(preview.prevBal ?? payroll.previous_balance ?? 0);
-  const companyOwes = parseFloat(preview.ledgerPayableCredit ?? 0);
-  const advWith = parseFloat(preview.advanceWithSalary ?? clearForm.advance_with_salary ?? 0);
-  const total = parseFloat(preview.grandTotal ?? 0);
-  const account = plainAccountHeadline(preview.signedClosing, String);
-
   const monthDays = Math.max(1, parseInt(payroll.total_days ?? 30, 10));
   const leave = parseFloat(payroll.leave_days ?? payroll.leaves_taken ?? 0);
   const absent = parseFloat(payroll.absent_days ?? payroll.absents_taken ?? 0);
   const half = payroll.half_days ?? 0;
   const workedDays = Math.max(0, monthDays - leave);
   const present = payroll.days_present ?? workedDays;
+
+  const perDay = basic / monthDays;
+  const computedGross = Math.round((perDay * workedDays) * 100) / 100;
+  const gross = parseFloat(derived.gross_earned ?? resolveMonthGrossEarned(payroll)) || computedGross;
+
+  const excessAbs = parseFloat(derived.excess_absents ?? payroll.excess_absents ?? 0);
+  const excessLeave = parseFloat(derived.excess_leaves ?? payroll.excess_leaves ?? 0);
+  const extraAttPenalty = parseFloat(derived.total_deduction || 0);
+  const bonus = parseFloat(clearForm.bonus ?? payroll.bonus ?? 0);
+  const extraDed = parseFloat(clearForm.extra_deduction ?? payroll.other_deduction ?? 0);
+  const recovery = parseFloat(
+    preview.advanceAppliedThisMonth ?? preview.accountRecovery ?? preview.recoveryDeduction ?? payroll.advance_deduction ?? 0
+  );
+
+  const derivedNet = parseFloat(derived.net_salary);
+  const computedNet = Math.max(0, Math.round((gross + bonus - extraDed - recovery) * 100) / 100);
+  const monthNet = !Number.isNaN(derivedNet) && derivedNet > 0 ? derivedNet : computedNet;
+
+  const prev = parseFloat(preview.prevBal ?? payroll.previous_balance ?? 0);
+  const companyOwes = parseFloat(preview.ledgerPayableCredit ?? 0);
+  const advWith = parseFloat(preview.advanceWithSalary ?? clearForm.advance_with_salary ?? 0);
+  const previewTotal = parseFloat(preview.grandTotal);
+  const computedTotal = Math.max(0, Math.round((monthNet + prev + companyOwes + advWith) * 100) / 100);
+  const total = !Number.isNaN(previewTotal) && previewTotal > 0 ? previewTotal : computedTotal;
+
+  const account = plainAccountHeadline(preview.signedClosing, String);
   const unmarked = parseFloat(payroll.unmarked_days ?? preview.unmarked_days ?? 0);
   const joinDate = payroll.employee?.join_date ?? payroll.join_date;
   const presentN = parseFloat(present ?? 0) || 0;
@@ -45,7 +55,6 @@ export function buildEmployeeMonthBreakdown(payroll, preview, clearForm = {}, ta
   const moneyLines = [];
 
   moneyLines.push({ id: 'basic', label: 'Salary rate', amount: basic, kind: 'info' });
-  const perDay = basic / monthDays;
   const earnedNotes = [`${workedDays} worked day(s) (${monthDays} total − ${leave} leave)`];
   if (perDay > 0) {
     earnedNotes.push(`Per day: Rs ${Math.round(perDay).toLocaleString()}`);

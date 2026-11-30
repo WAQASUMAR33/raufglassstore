@@ -31,13 +31,13 @@ export default function SalaryClearanceDialog({
     <Dialog
       open={open}
       onClose={() => !clearingId && onClose()}
-      maxWidth="md"
+      maxWidth="sm"
       fullWidth
-      PaperProps={{ sx: { borderRadius: '24px', overflow: 'hidden' } }}
+      PaperProps={{ sx: { borderRadius: '20px', overflow: 'hidden', maxHeight: '92vh' } }}
     >
-      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, pt: 1.5, pb: 0 }}>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2.5, pt: 2, pb: 0.5 }}>
         <Box>
-          <Typography sx={{ fontWeight: 800, fontSize: '1rem', color: '#0f172a' }}>Pay salary</Typography>
+          <Typography sx={{ fontWeight: 800, fontSize: '1.05rem', color: '#0f172a' }}>Pay salary</Typography>
           {emp?.emp_name && (
             <Typography sx={{ fontSize: '0.8125rem', color: '#64748b' }}>{emp.emp_name}</Typography>
           )}
@@ -47,9 +47,9 @@ export default function SalaryClearanceDialog({
         </IconButton>
       </Stack>
 
-      <DialogContent sx={{ px: 2.5, py: 2 }}>
+      <DialogContent sx={{ px: 2.5, py: 1.5 }}>
         {payroll && clearancePreview ? (
-          <Stack spacing={2}>
+          <Stack spacing={1.5}>
             <SalaryClearanceSummaryCard
               clearancePreview={clearancePreview}
               clearForm={clearForm}

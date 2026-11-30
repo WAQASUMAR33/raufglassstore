@@ -1413,7 +1413,8 @@ export default function SalaryTab({ view = 'sheet' }) {
       const catTitle = acc.customer_category?.cus_cat_title?.toLowerCase() || '';
       return typeTitle.includes('cash') && catTitle.includes('cash');
     });
-    const totalDue = resolveTotalPayable(payroll);
+    const preview = previewClearancePayroll(payroll, {}, payroll.month ?? month, payroll.year ?? year);
+    const totalDue = (preview?.grandTotal && preview.grandTotal > 0) ? preview.grandTotal : resolveTotalPayable(payroll);
     setClearForm({
       paymentMethod: 'CASH',
       paid_from_account_id: defaultCash ? String(defaultCash.cus_id) : '',

@@ -903,12 +903,21 @@ export async function GET(request) {
         const hasExisting = !!existing;
         const savedBasic = hasExisting && existing.basic_salary != null ? parseFloat(existing.basic_salary) : parseFloat(emp.basic_salary || 0);
         const savedTotalDays = hasExisting && existing.total_days != null ? existing.total_days : agg.total_days;
-        const savedPresentDays = hasExisting && existing.days_present != null ? parseFloat(existing.days_present) : agg.days_present;
-        const savedLeaves = hasExisting && existing.leaves_taken != null ? parseFloat(existing.leaves_taken) : agg.leaves_taken;
-        const savedAbsents = hasExisting && existing.absents_taken != null ? parseFloat(existing.absents_taken) : agg.absents_taken;
-        const savedAdvance = hasExisting && existing.advance_deduction != null ? parseFloat(existing.advance_deduction) : derived.advance_deduction;
-        const savedNet = hasExisting && existing.net_salary != null ? parseFloat(existing.net_salary) : monthNet;
-        const savedPerDay = hasExisting && existing.deduction_per_day != null ? parseFloat(existing.deduction_per_day) : derived.deduction_per_day;
+        const savedLeaves = hasExisting && existing.leaves_taken != null ? parseFloat(existing.leaves_taken) : (agg.leaves_taken ?? 0);
+        const pendingAdvSum = Array.isArray(pendingAdvances) ? pendingAdvances.reduce((s, a) => s + parseFloat(a.amount || 0), 0) : 0;
+        const savedAdvance = hasExisting && existing.advance_deduction != null ? parseFloat(existing.advance_deduction) : (pendingAdvSum || derived.advance_deduction || 0);
+
+        const sDays = Math.max(1, parseInt(savedTotalDays || 30, 10));
+        const sWorked = Math.max(0, sDays - (parseFloat(savedLeaves) || 0));
+        const sPerDay = savedBasic / sDays;
+        const sGross = Math.round((sPerDay * sWorked) * 100) / 100;
+        const sNet = Math.max(0, Math.round((sGross - (parseFloat(savedAdvance) || 0)) * 100) / 100);
+
+        const savedPresentDays = hasExisting && existing.days_present != null ? parseFloat(existing.days_present) : sWorked;
+        const savedAbsents = hasExisting && existing.absents_taken != null ? parseFloat(existing.absents_taken) : (agg.absents_taken ?? 0);
+        const savedNet = hasExisting && existing.net_salary != null ? parseFloat(existing.net_salary) : sNet;
+        const savedPerDay = hasExisting && existing.deduction_per_day != null ? parseFloat(existing.deduction_per_day) : Math.round(sPerDay * 100) / 100;
+        const savedGross = hasExisting && existing.net_salary != null ? (parseFloat(derived.gross_earned) || sGross) : sGross;
         const savedDuration = parseDurationNotes(existing?.notes, existing?.salary_duration);
 
         result.push(attachBalanceFields({
@@ -936,7 +945,7 @@ export async function GET(request) {
           advance_deduction: savedAdvance,
           bonus: existing?.bonus != null ? parseFloat(existing.bonus) : derived.bonus,
           other_deduction: existing?.other_deduction != null ? parseFloat(existing.other_deduction) : derived.other_deduction,
-          gross_earned: derived.gross_earned,
+          gross_earned: savedGross,
           net_salary: savedNet,
           salary_duration: savedDuration,
           status: existing?.status || 'PENDING',
