@@ -376,7 +376,12 @@ export function previewEmployeeLedgerAfterClearance({
 }
 
 /**
- * Salary clearance preview — same month attendance + account balance rules as POST /api/payroll clearance.
+ * Salary clearance preview — calculates pay according to the simplified formula:
+ * Per Day = Salary ÷ Total Days
+ * Worked Days = Total Days − Leaves
+ * Gross Earned = Per Day × Worked Days
+ * Month Net = Gross Earned + Bonus − Other Deduction − Advance
+ * Grand Total = Month Net + Previous Balance + Advance With Salary + Ledger Credit
  */
 export function previewClearancePayroll(row, form = {}, tabMonth, tabYear) {
   if (!row) return null;
@@ -395,42 +400,71 @@ export function previewClearancePayroll(row, form = {}, tabMonth, tabYear) {
       || resolvePayrollAdvanceDeduction(0, openingBal, pendingSum);
   const { addToPayable: ledgerPayableCredit } = splitEmployeeLedgerForPayroll(signedClosing);
 
-  const attendanceInput = {
-    basic_salary: row.basic_salary,
-    total_days: row.total_days,
-    days_present: row.days_present,
-    leaves_taken: row.leaves_taken,
-    absents_taken: row.absents_taken,
-    absent_days: row.absent_days ?? row.absents_taken,
-    allowed_leaves: row.allowed_leaves,
-    allowed_absents: row.allowed_absents ?? 0,
-    bonus: parseFloat(form.bonus || 0),
-    other_deduction: parseFloat(form.extra_deduction || 0),
-  };
+  const snap = row.clearance_snapshot;
+  if (row.status === 'PAID' && snap) {
+    const monthNet = parseFloat(snap.month_net ?? row.net_salary ?? 0);
+    const grandTotal = parseFloat(snap.total_payable ?? snap.amount_paid ?? row.total_payable ?? monthNet);
+    const grossEarned = parseFloat(snap.month_gross_earned ?? row.gross_earned ?? monthNet);
+    const advanceAppliedThisMonth = parseFloat(snap.advance_settled_on_ledger ?? snap.advance_this_month ?? row.advance_deduction ?? 0);
+    const prevBal = parseFloat(snap.previous_balance ?? row.previous_balance ?? 0);
+    const advanceWithSalary = parseFloat(snap.advance_with_salary ?? row.advance_with_salary ?? 0);
 
-  const derived = calcPayrollWithCappedAdvance(
-    buildPayrollCalcInput({
-      ...attendanceInput,
-      advance_deduction: accountRecovery,
-    }, m, y),
-    accountRecovery
-  );
-  const monthNetAttendance = Math.max(
-    0,
-    Math.round((derived.gross_earned - derived.total_deduction) * 100) / 100
-  );
+    return {
+      month: m,
+      year: y,
+      derived: {
+        basic_salary: parseFloat(row.basic_salary || 0),
+        total_days: row.total_days,
+        days_present: parseFloat(snap.days_present ?? row.days_present ?? 0),
+        leaves_taken: parseFloat(snap.leaves_taken ?? row.leaves_taken ?? 0),
+        absents_taken: 0,
+        paid_days: parseFloat(snap.paid_days ?? row.paid_days ?? 0),
+        deduction_per_day: parseFloat(snap.daily_rate ?? row.deduction_per_day ?? 0),
+        total_deduction: 0,
+        advance_deduction: advanceAppliedThisMonth,
+        bonus: parseFloat(snap.bonus ?? row.bonus ?? 0),
+        other_deduction: parseFloat(snap.other_deduction ?? row.other_deduction ?? 0),
+        gross_earned: grossEarned,
+        net_salary: monthNet,
+      },
+      unmarked_days: 0,
+      monthNetAttendance: grossEarned,
+      accountRecovery,
+      advanceAppliedThisMonth,
+      absentDeduction: 0,
+      ledgerAfterClearance: parseFloat(snap.employee_ledger_closing_after ?? 0),
+      ledgerPayableCredit: parseFloat(snap.ledger_payable_credit ?? ledgerPayableCredit),
+      signedClosing,
+      openingBal,
+      prevBal,
+      advanceWithSalary,
+      grandTotal,
+      ledgerOwed: Math.max(0, signedClosing),
+    };
+  }
+
+  const basicSalary = parseFloat(row.basic_salary || 0);
+  const totalDays = Math.max(1, parseInt(row.total_days || 30, 10));
+  const leavesTaken = parseFloat(row.leaves_taken ?? row.leave_days ?? 0);
+  const bonus = parseFloat(form.bonus ?? row.bonus ?? 0);
+  const otherDed = parseFloat(form.extra_deduction ?? row.other_deduction ?? 0);
+  const workedDays = Math.max(0, totalDays - leavesTaken);
+  const perDay = basicSalary / totalDays;
+  const grossEarned = Math.round((perDay * workedDays) * 100) / 100;
+
+  const advanceDeduction = parseFloat(row.advance_deduction ?? accountRecovery ?? 0);
+  const advanceAppliedThisMonth = Math.min(advanceDeduction, grossEarned);
+  const monthNet = Math.max(0, Math.round((grossEarned + bonus - otherDed - advanceAppliedThisMonth) * 100) / 100);
 
   const prevBal = parseFloat(row.previous_balance || 0);
   const advanceWithSalary = parseFloat(form.advance_with_salary || 0);
-  const monthNet = derived.net_salary;
   const grandTotal = calcTotalPayable({
     monthNet,
     previousBalance: prevBal,
     advanceWithSalary,
     ledgerPayableCredit,
   });
-  const advanceAppliedThisMonth = derived.advance_deduction;
-  const absentDeduction = resolveAbsentDeductionFromBasic(row, derived, m, y);
+
   const ledgerAfterClearance = previewEmployeeLedgerAfterClearance({
     signedClosing,
     advanceAppliedThisMonth,
@@ -438,15 +472,33 @@ export function previewClearancePayroll(row, form = {}, tabMonth, tabYear) {
     ledgerPayableCredit,
   });
 
+  const derived = {
+    basic_salary: basicSalary,
+    total_days: totalDays,
+    days_present: workedDays,
+    leaves_taken: leavesTaken,
+    absents_taken: 0,
+    excess_leaves: 0,
+    excess_absents: 0,
+    deduction_per_day: Math.round(perDay * 100) / 100,
+    total_deduction: 0,
+    paid_days: workedDays,
+    advance_deduction: advanceAppliedThisMonth,
+    bonus,
+    other_deduction: otherDed,
+    gross_earned: grossEarned,
+    net_salary: monthNet,
+  };
+
   return {
     month: m,
     year: y,
-    derived: { ...derived, net_salary: monthNet },
-    unmarked_days: parseFloat(row.unmarked_days ?? 0),
-    monthNetAttendance,
-    accountRecovery: accountRecovery,
+    derived,
+    unmarked_days: 0,
+    monthNetAttendance: grossEarned,
+    accountRecovery,
     advanceAppliedThisMonth,
-    absentDeduction,
+    absentDeduction: 0,
     ledgerAfterClearance,
     ledgerPayableCredit,
     signedClosing,
@@ -477,8 +529,15 @@ export function resolveMonthGrossEarned(row = {}) {
   if (row.month_gross_earned != null && !Number.isNaN(parseFloat(row.month_gross_earned))) {
     return parseFloat(row.month_gross_earned);
   }
-  if (row.gross_earned != null && !Number.isNaN(parseFloat(row.gross_earned))) {
+  if (row.gross_earned != null && !Number.isNaN(parseFloat(row.gross_earned)) && parseFloat(row.gross_earned) > 0) {
     return parseFloat(row.gross_earned);
+  }
+  const basic = parseFloat(row.basic_salary || 0);
+  const td = Math.max(1, parseInt(row.total_days || 30, 10));
+  const lv = parseFloat(row.leaves_taken ?? row.leave_days ?? 0);
+  const worked = Math.max(0, td - lv);
+  if (basic > 0) {
+    return Math.round(((basic / td) * worked) * 100) / 100;
   }
   const net = parseFloat(row.month_net ?? row.net_salary ?? 0);
   const advance = parseFloat(row.advance_deduction ?? row.advance_this_month ?? 0);
@@ -533,12 +592,18 @@ export function calcPayrollWithCappedAdvance(calcInput, ledgerRecovery) {
 
 /** Net pay for this month after attendance and capped ledger/advance recovery. */
 export function computeMonthNetFromParts(row = {}) {
-  const earnAfterAtt = resolveMonthEarnAfterAttendance(row);
-  const ledgerRecovery = parseFloat(
+  const basic = parseFloat(row.basic_salary || 0);
+  const td = Math.max(1, parseInt(row.total_days || 30, 10));
+  const lv = parseFloat(row.leaves_taken ?? row.leave_days ?? 0);
+  const adv = parseFloat(
     row.advance_deduction ?? row.employee_ledger_balance ?? row.ledger_receivable ?? 0
   );
-  const advanceApplied = Math.min(Math.max(0, ledgerRecovery), earnAfterAtt);
-  return Math.max(0, Math.round((earnAfterAtt - advanceApplied) * 100) / 100);
+  const bonus = parseFloat(row.bonus || 0);
+  const otherDed = parseFloat(row.other_deduction || 0);
+  const worked = Math.max(0, td - lv);
+  const gross = basic > 0 ? Math.round(((basic / td) * worked) * 100) / 100 : resolveMonthGrossEarned(row);
+  const advanceApplied = Math.min(Math.max(0, adv), gross);
+  return Math.max(0, Math.round((gross + bonus - otherDed - advanceApplied) * 100) / 100);
 }
 
 /** Net pay for this month after attendance, advance/ledger recovery, bonus, and other deductions. */
@@ -554,6 +619,9 @@ export function resolveMonthNetPay(row = {}) {
     if (row.net_salary != null && !Number.isNaN(parseFloat(row.net_salary))) {
       return parseFloat(row.net_salary);
     }
+  }
+  if (row.net_salary != null && !Number.isNaN(parseFloat(row.net_salary)) && parseFloat(row.net_salary) > 0) {
+    return parseFloat(row.net_salary);
   }
   return computeMonthNetFromParts(row);
 }
@@ -577,11 +645,16 @@ export function resolveTotalPayable(row = {}) {
 
 /** Ledger/advance actually recovered from this month's salary (capped by earned net). */
 export function resolveSalaryAdvanceApplied(row = {}) {
-  const earnAfterAtt = resolveMonthEarnAfterAttendance(row);
+  const snap = row.clearance_snapshot;
+  if (row.status === 'PAID' && snap) {
+    const settled = resolveClearanceLedgerRecoveryTotal(snap);
+    if (settled > 0.009) return settled;
+  }
+  const gross = resolveMonthGrossEarned(row);
   const ledgerRecovery = parseFloat(
     row.advance_deduction ?? row.employee_ledger_balance ?? row.ledger_receivable ?? 0
   );
-  return Math.min(Math.max(0, ledgerRecovery), earnAfterAtt);
+  return Math.min(Math.max(0, ledgerRecovery), gross || ledgerRecovery);
 }
 
 /** Total advance/opening credits posted to employee ledger at clearance (from snapshot). */
@@ -763,10 +836,14 @@ export function parseLooseClearanceFields(jsonFragment) {
 }
 
 export function parseClearanceSnapshot(notes) {
-  if (!notes || typeof notes !== 'string' || !notes.startsWith(CLEARANCE_SNAPSHOT_PREFIX)) {
+  if (!notes || typeof notes !== 'string') {
     return null;
   }
-  const json = notes.slice(CLEARANCE_SNAPSHOT_PREFIX.length);
+  const idx = notes.indexOf(CLEARANCE_SNAPSHOT_PREFIX);
+  if (idx === -1) {
+    return null;
+  }
+  const json = notes.slice(idx + CLEARANCE_SNAPSHOT_PREFIX.length);
   try {
     return JSON.parse(json);
   } catch {

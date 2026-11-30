@@ -1413,11 +1413,12 @@ export default function SalaryTab({ view = 'sheet' }) {
       const catTitle = acc.customer_category?.cus_cat_title?.toLowerCase() || '';
       return typeTitle.includes('cash') && catTitle.includes('cash');
     });
+    const totalDue = resolveTotalPayable(payroll);
     setClearForm({
       paymentMethod: 'CASH',
       paid_from_account_id: defaultCash ? String(defaultCash.cus_id) : '',
       bank_account_id: '',
-      cash_amount: '',
+      cash_amount: totalDue > 0 ? String(Math.round(totalDue * 100) / 100) : '',
       bank_amount: '',
       bonus: payroll.bonus ? String(payroll.bonus) : '',
       extra_deduction: payroll.other_deduction ? String(payroll.other_deduction) : '',

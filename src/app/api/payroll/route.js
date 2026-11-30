@@ -1117,39 +1117,47 @@ export async function POST(request) {
       const { addToPayable: ledgerPayableCredit } = splitEmployeeLedgerForPayroll(signedClosing);
       const ledgerReceivable = resolvePayrollAdvanceDeduction(signedClosing, openingBal, pendingSum);
 
-      const branchEmployees = await prisma.employee.findMany({
-        where: { branch_id: branchId, status: 'ACTIVE' },
-      });
-      const monthStart = new Date(y, m - 1, 1);
-      const monthEnd = new Date(y, m, 1);
-      const allMonthAtt = await prisma.attendance.findMany({
-        where: {
-          emp_id: { in: branchEmployees.map((e) => e.emp_id) },
-          att_date: { gte: monthStart, lt: monthEnd },
-        },
-      });
-      const branchOffDays = detectBranchOffDays(
-        branchEmployees,
-        allMonthAtt,
-        m,
-        y,
-        payrollAsOfDate(m, y)
-      );
-      const empMonthAtt = allMonthAtt.filter((a) => Number(a.emp_id) === empId);
-      const { agg, derived } = await computeEmployeeMonthPayroll(emp, m, y, {
-        offDays: branchOffDays,
-        attendanceRecords: empMonthAtt,
-        advanceDeduction: ledgerReceivable,
-        existing: { bonus: bonusAmt, other_deduction: otherDed },
-      });
+      const existingPayrollRows = await prisma.$queryRawUnsafe(`
+        SELECT * FROM payrolls WHERE emp_id = ${empId} AND month = ${m} AND year = ${y} LIMIT 1
+      `);
+      const existingPayroll = existingPayrollRows?.[0] || null;
 
-      const attDaysPresent = parseFloat(agg.days_present ?? derived.days_present ?? 0);
-      const attLeaves = parseFloat(agg.leaves_taken ?? derived.leaves_taken ?? 0);
-      const attAbsents = parseFloat(agg.absent_days ?? agg.absents_taken ?? derived.absents_taken ?? 0);
-      const attHalfDays = body.half_days != null ? parseInt(body.half_days, 10) || 0 : (agg.half_days ?? 0);
-      const attPresentDays = body.present_days ?? agg.present_days ?? attDaysPresent;
-      const attLeaveDays = body.leave_days ?? agg.leave_days ?? attLeaves;
-      const attAbsentDays = body.absent_days ?? agg.absent_days ?? attAbsents;
+      const salaryDuration = body.salary_duration || existingPayroll?.salary_duration || 'Monthly';
+      const basicSalary = parseFloat(body.basic_salary ?? existingPayroll?.basic_salary ?? emp.basic_salary ?? 0);
+      const totalDays = Math.max(1, parseInt(body.total_days ?? existingPayroll?.total_days ?? 30, 10));
+      const leavesTaken = parseFloat(body.leaves_taken ?? existingPayroll?.leaves_taken ?? 0);
+      const advDeduction = parseFloat(body.advance_deduction ?? existingPayroll?.advance_deduction ?? ledgerReceivable ?? 0);
+      const workedDays = Math.max(0, totalDays - leavesTaken);
+      const perDay = basicSalary / totalDays;
+      const earnedGross = Math.round((perDay * workedDays) * 100) / 100;
+      const advanceAppliedThisMonth = Math.min(advDeduction, earnedGross);
+      const monthNet = Math.max(0, Math.round((earnedGross + bonusAmt - otherDed - advanceAppliedThisMonth) * 100) / 100);
+
+      const derived = {
+        basic_salary: basicSalary,
+        total_days: totalDays,
+        days_present: workedDays,
+        leaves_taken: leavesTaken,
+        absents_taken: 0,
+        excess_leaves: 0,
+        excess_absents: 0,
+        deduction_per_day: Math.round(perDay * 100) / 100,
+        total_deduction: 0,
+        paid_days: workedDays,
+        advance_deduction: advanceAppliedThisMonth,
+        bonus: bonusAmt,
+        other_deduction: otherDed,
+        gross_earned: earnedGross,
+        net_salary: monthNet,
+      };
+
+      const attDaysPresent = workedDays;
+      const attLeaves = leavesTaken;
+      const attAbsents = 0;
+      const attHalfDays = 0;
+      const attPresentDays = workedDays;
+      const attLeaveDays = leavesTaken;
+      const attAbsentDays = 0;
 
       const totalPayable = calcTotalPayable({
         monthNet: derived.net_salary,
@@ -1167,6 +1175,7 @@ export async function POST(request) {
 
       const clearanceSnapshot = {
         v: 2,
+        salary_duration: salaryDuration,
         previous_balance: prevBal,
         prev_month: prev_month ? parseInt(prev_month, 10) : null,
         prev_year: prev_year ? parseInt(prev_year, 10) : null,
@@ -1201,42 +1210,79 @@ export async function POST(request) {
         employee_ledger_closing: signedClosing,
         ledger_payable_credit: ledgerPayableCredit,
       };
-      const notesText = encodeClearanceSnapshot(clearanceSnapshot).replace(/'/g, "''");
+      const notesText = `[duration:${salaryDuration}]${encodeClearanceSnapshot(clearanceSnapshot)}`.replace(/'/g, "''");
 
-      await prisma.$executeRawUnsafe(`
-        INSERT INTO payrolls (
-          emp_id, month, year, basic_salary, total_days, days_present, leaves_taken, absents_taken,
-          allowed_leaves, allowed_absents, excess_leaves, excess_absents, deduction_per_day, total_deduction,
-          advance_deduction, bonus, other_deduction, net_salary, status, payment_date, notes, created_at, updated_at
-        ) VALUES (
-          ${empId}, ${m}, ${y}, ${parseFloat(emp.basic_salary || basic_salary) || 0},
-          ${parseInt(agg.total_days, 10) || parseInt(total_days, 10) || 30}, ${Math.round(attDaysPresent * 10) / 10}, ${attLeaves}, ${attAbsents},
-          ${Number.isFinite(emp.allowed_leaves_per_month) ? emp.allowed_leaves_per_month : (parseInt(allowed_leaves, 10) || 0)},
-          ${Number.isFinite(emp.allowed_absents_per_month) ? emp.allowed_absents_per_month : (parseInt(allowed_absents, 10) || 0)},
-          ${derived.excess_leaves}, ${derived.excess_absents}, ${derived.deduction_per_day}, ${derived.total_deduction},
-          ${derived.advance_deduction}, ${derived.bonus}, ${derived.other_deduction}, ${derived.net_salary},
-          'PAID', '${payDate}', '${notesText}', NOW(), NOW()
-        ) ON DUPLICATE KEY UPDATE
-          basic_salary = VALUES(basic_salary),
-          total_days = VALUES(total_days),
-          days_present = VALUES(days_present),
-          leaves_taken = VALUES(leaves_taken),
-          absents_taken = VALUES(absents_taken),
-          allowed_leaves = VALUES(allowed_leaves),
-          allowed_absents = VALUES(allowed_absents),
-          excess_leaves = VALUES(excess_leaves),
-          excess_absents = VALUES(excess_absents),
-          deduction_per_day = VALUES(deduction_per_day),
-          total_deduction = VALUES(total_deduction),
-          advance_deduction = VALUES(advance_deduction),
-          bonus = VALUES(bonus),
-          other_deduction = VALUES(other_deduction),
-          net_salary = VALUES(net_salary),
-          status = 'PAID',
-          payment_date = VALUES(payment_date),
-          notes = VALUES(notes),
-          updated_at = NOW()
-      `);
+      try {
+        await prisma.$executeRawUnsafe(`
+          INSERT INTO payrolls (
+            emp_id, month, year, salary_duration, basic_salary, total_days, days_present, leaves_taken, absents_taken,
+            allowed_leaves, allowed_absents, excess_leaves, excess_absents, deduction_per_day, total_deduction,
+            advance_deduction, bonus, other_deduction, net_salary, status, payment_date, notes, created_at, updated_at
+          ) VALUES (
+            ${empId}, ${m}, ${y}, '${salaryDuration}', ${basicSalary},
+            ${totalDays}, ${workedDays}, ${attLeaves}, ${attAbsents},
+            0, 0,
+            ${derived.excess_leaves}, ${derived.excess_absents}, ${derived.deduction_per_day}, ${derived.total_deduction},
+            ${derived.advance_deduction}, ${derived.bonus}, ${derived.other_deduction}, ${derived.net_salary},
+            'PAID', '${payDate}', '${notesText}', NOW(), NOW()
+          ) ON DUPLICATE KEY UPDATE
+            salary_duration = VALUES(salary_duration),
+            basic_salary = VALUES(basic_salary),
+            total_days = VALUES(total_days),
+            days_present = VALUES(days_present),
+            leaves_taken = VALUES(leaves_taken),
+            absents_taken = VALUES(absents_taken),
+            allowed_leaves = VALUES(allowed_leaves),
+            allowed_absents = VALUES(allowed_absents),
+            excess_leaves = VALUES(excess_leaves),
+            excess_absents = VALUES(excess_absents),
+            deduction_per_day = VALUES(deduction_per_day),
+            total_deduction = VALUES(total_deduction),
+            advance_deduction = VALUES(advance_deduction),
+            bonus = VALUES(bonus),
+            other_deduction = VALUES(other_deduction),
+            net_salary = VALUES(net_salary),
+            status = 'PAID',
+            payment_date = VALUES(payment_date),
+            notes = VALUES(notes),
+            updated_at = NOW()
+        `);
+      } catch (durationErr) {
+        // Fallback without salary_duration column if DB doesn't have it
+        await prisma.$executeRawUnsafe(`
+          INSERT INTO payrolls (
+            emp_id, month, year, basic_salary, total_days, days_present, leaves_taken, absents_taken,
+            allowed_leaves, allowed_absents, excess_leaves, excess_absents, deduction_per_day, total_deduction,
+            advance_deduction, bonus, other_deduction, net_salary, status, payment_date, notes, created_at, updated_at
+          ) VALUES (
+            ${empId}, ${m}, ${y}, ${basicSalary},
+            ${totalDays}, ${workedDays}, ${attLeaves}, ${attAbsents},
+            0, 0,
+            ${derived.excess_leaves}, ${derived.excess_absents}, ${derived.deduction_per_day}, ${derived.total_deduction},
+            ${derived.advance_deduction}, ${derived.bonus}, ${derived.other_deduction}, ${derived.net_salary},
+            'PAID', '${payDate}', '${notesText}', NOW(), NOW()
+          ) ON DUPLICATE KEY UPDATE
+            basic_salary = VALUES(basic_salary),
+            total_days = VALUES(total_days),
+            days_present = VALUES(days_present),
+            leaves_taken = VALUES(leaves_taken),
+            absents_taken = VALUES(absents_taken),
+            allowed_leaves = VALUES(allowed_leaves),
+            allowed_absents = VALUES(allowed_absents),
+            excess_leaves = VALUES(excess_leaves),
+            excess_absents = VALUES(excess_absents),
+            deduction_per_day = VALUES(deduction_per_day),
+            total_deduction = VALUES(total_deduction),
+            advance_deduction = VALUES(advance_deduction),
+            bonus = VALUES(bonus),
+            other_deduction = VALUES(other_deduction),
+            net_salary = VALUES(net_salary),
+            status = 'PAID',
+            payment_date = VALUES(payment_date),
+            notes = VALUES(notes),
+            updated_at = NOW()
+        `);
+      }
 
       const payrollRows = await prisma.$queryRawUnsafe(`
         SELECT payroll_id FROM payrolls WHERE emp_id = ${empId} AND month = ${m} AND year = ${y} LIMIT 1

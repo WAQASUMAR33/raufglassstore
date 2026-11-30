@@ -28,37 +28,31 @@ export function buildEmployeeMonthBreakdown(payroll, preview, clearForm = {}, ta
   const total = parseFloat(preview.grandTotal ?? 0);
   const account = plainAccountHeadline(preview.signedClosing, String);
 
-  const present = payroll.days_present ?? payroll.paid_days ?? payroll.present_days;
-  const leave = payroll.leave_days ?? payroll.leaves_taken ?? 0;
-  const absent = payroll.absent_days ?? payroll.absents_taken ?? 0;
+  const monthDays = Math.max(1, parseInt(payroll.total_days ?? 30, 10));
+  const leave = parseFloat(payroll.leave_days ?? payroll.leaves_taken ?? 0);
+  const absent = parseFloat(payroll.absent_days ?? payroll.absents_taken ?? 0);
   const half = payroll.half_days ?? 0;
+  const workedDays = Math.max(0, monthDays - leave);
+  const present = payroll.days_present ?? workedDays;
   const unmarked = parseFloat(payroll.unmarked_days ?? preview.unmarked_days ?? 0);
-  const monthDays = payroll.total_days ?? 30;
   const joinDate = payroll.employee?.join_date ?? payroll.join_date;
   const presentN = parseFloat(present ?? 0) || 0;
   let attendanceHint = '';
   if (employeeJoinedAfterMonth(joinDate, m, y)) {
     attendanceHint = 'Join date is after this month — payroll cannot count days. Set join date earlier or open the correct month.';
-  } else if (monthDays <= 0 && presentN <= 0 && parseFloat(leave || 0) <= 0 && parseFloat(absent || 0) <= 0) {
-    attendanceHint = `No attendance counted for ${m}/${y}. Mark days on the Attendance sheet for this same month & year, then refresh Pay Salary.`;
   }
 
   const moneyLines = [];
 
-  moneyLines.push({ id: 'basic', label: 'Monthly basic (contract)', amount: basic, kind: 'info' });
-  const earnedNotes = [];
-  if (unmarked > 0.009) {
-    earnedNotes.push(`${Math.round(unmarked)} day(s) not marked — no pay, no absent cut`);
-  }
-  if (excessAbs > 0.009 || excessLeave > 0.009) {
-    const parts = [];
-    if (excessAbs > 0.009) parts.push(`${excessAbs} absent over limit`);
-    if (excessLeave > 0.009) parts.push(`${excessLeave} leave over limit`);
-    earnedNotes.push(`${parts.join(', ')} — not paid (marked on sheet)`);
+  moneyLines.push({ id: 'basic', label: 'Salary rate', amount: basic, kind: 'info' });
+  const perDay = basic / monthDays;
+  const earnedNotes = [`${workedDays} worked day(s) (${monthDays} total − ${leave} leave)`];
+  if (perDay > 0) {
+    earnedNotes.push(`Per day: Rs ${Math.round(perDay).toLocaleString()}`);
   }
   moneyLines.push({
     id: 'earned',
-    label: 'Salary for marked days only',
+    label: 'Gross earned salary',
     amount: gross,
     kind: 'base',
     note: earnedNotes.join(' · '),
@@ -74,9 +68,9 @@ export function buildEmployeeMonthBreakdown(payroll, preview, clearForm = {}, ta
     moneyLines.push({ id: 'extra', label: 'Extra cut', amount: extraDed, kind: 'sub' });
   }
   if (recovery > 0.009) {
-    moneyLines.push({ id: 'recovery', label: 'Old advance taken from salary', amount: recovery, kind: 'sub' });
+    moneyLines.push({ id: 'recovery', label: 'Advance deduction', amount: recovery, kind: 'sub' });
   }
-  moneyLines.push({ id: 'monthnet', label: 'This month (after above)', amount: monthNet, kind: 'subtotal' });
+  moneyLines.push({ id: 'monthnet', label: 'Net salary (this month)', amount: monthNet, kind: 'subtotal' });
 
   const accountLines = [];
   if (account.tone !== 'clear') {

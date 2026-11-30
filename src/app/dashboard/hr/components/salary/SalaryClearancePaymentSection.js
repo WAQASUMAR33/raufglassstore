@@ -71,8 +71,8 @@ export default function SalaryClearancePaymentSection({
             paymentMethod: val,
             paid_from_account_id: val === 'BANK' ? '' : f.paid_from_account_id,
             bank_account_id: val === 'CASH' ? '' : f.bank_account_id,
-            cash_amount: val === 'BANK' ? '' : f.cash_amount,
-            bank_amount: val === 'CASH' ? '' : f.bank_amount,
+            cash_amount: val === 'BANK' ? '' : (f.cash_amount || (due > 0 ? String(due) : '')),
+            bank_amount: val === 'CASH' ? '' : (f.bank_amount || (due > 0 ? String(due) : '')),
           }));
         }}
         sx={toggleSx}

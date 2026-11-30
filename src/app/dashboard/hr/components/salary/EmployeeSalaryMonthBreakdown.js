@@ -130,14 +130,16 @@ export default function EmployeeSalaryMonthBreakdown({
         }}
       >
         <Typography sx={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', letterSpacing: '0.06em', mb: 1.25 }}>
-          ATTENDANCE · {attendance.monthDays} days in month
+          DAYS BREAKDOWN · {attendance.monthDays} total days
         </Typography>
         <Stack direction="row" spacing={2} justifyContent="space-around" flexWrap="wrap" useFlexGap>
-          <AttBadge label="Present" value={attendance.present} color="#15803d" />
+          <AttBadge label="Worked" value={attendance.present} color="#15803d" />
           <AttBadge label="Leave" value={attendance.leave} color="#ea580c" />
-          <AttBadge label="Absent" value={attendance.absent} color="#dc2626" />
-          <AttBadge label="Half" value={attendance.half} color="#ca8a04" />
-          <AttBadge label="Not marked" value={attendance.unmarked} color="#64748b" />
+          {parseFloat(attendance.absent || 0) > 0 && <AttBadge label="Absent" value={attendance.absent} color="#dc2626" />}
+          {parseFloat(attendance.half || 0) > 0 && <AttBadge label="Half" value={attendance.half} color="#ca8a04" />}
+          {attendance.unmarked !== '—' && parseFloat(attendance.unmarked || 0) > 0 && (
+            <AttBadge label="Not marked" value={attendance.unmarked} color="#64748b" />
+          )}
         </Stack>
         {attendance.hint && (
           <Typography sx={{ fontSize: '0.75rem', color: '#b45309', fontWeight: 600, mt: 1.25, lineHeight: 1.45 }}>
