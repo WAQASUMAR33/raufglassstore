@@ -1701,10 +1701,7 @@ function PurchasesPageContent() {
     const labourTotal = currentFd.include_labour
       ? (parseFloat(currentFd.labour_amount || 0) + parseFloat(currentFd.transport_amount || 0))
       : 0;
-    const incityTotal = currentFd.include_incity
-      ? (parseFloat(currentFd.incity_own_labour || 0) + parseFloat(currentFd.incity_own_delivery || 0))
-      : 0;
-    const otherExpensesPerUnit = totalQuantity > 0 ? (labourTotal + incityTotal) / totalQuantity : 0;
+    const otherExpensesPerUnit = totalQuantity > 0 ? labourTotal / totalQuantity : 0;
 
     return purchaseDetails.map(d => {
       const baseRate = parseFloat(d.base_rate !== undefined && d.base_rate !== null && d.base_rate !== '' ? d.base_rate : (d.original_crate || d.crate || 0));
@@ -1714,7 +1711,8 @@ function PurchasesPageContent() {
       // Formula: cost rate = purchase rate + TEMPER AMOUNT + other expenses
       const costRate = Number((purchaseRate + temperAmt + otherExpensesPerUnit).toFixed(2));
       const qnty = parseFloat(d.qnty || 0);
-      const totalAmount = Number((qnty * purchaseRate).toFixed(2));
+      // Row Amount & Subtotal are calculated on Base Rate
+      const totalAmount = Number((qnty * baseRate).toFixed(2));
 
       return {
         ...d,
@@ -1724,7 +1722,7 @@ function PurchasesPageContent() {
         temper_amount: d.temper_amount || '',
         cost_rate: costRate.toString(),
         original_cost_rate: (purchaseRate + temperAmt).toString(),
-        total_amount: totalAmount.toString(),
+        total_amount: totalAmount.toFixed(2),
       };
     });
   };
@@ -1940,7 +1938,8 @@ function PurchasesPageContent() {
       const h = parseFloat(field === 'height' ? val : prev.height) || 0;
       const pcs = parseFloat(field === 'pcs' ? val : prev.pcs) || 1;
       if (w > 0 && h > 0) {
-        const calcQty = Number((w * h * pcs).toFixed(2));
+        // Width & Height entered in inches -> Quantity in square feet = (W * H / 144) * Pcs
+        const calcQty = Number((((w * h) / 144) * pcs).toFixed(2));
         updated.qnty = String(calcQty);
       }
       return updated;
@@ -1964,7 +1963,7 @@ function PurchasesPageContent() {
     const baseRateVal = parseFloat(productFormData.base_rate || selectedProduct.pro_baser_price || selectedProduct.pro_crate || selectedProduct.pro_cost_price || 0);
     const crateVal = parseFloat(productFormData.crate || baseRateVal);
     const qntyVal = parseFloat(productFormData.qnty || 1);
-    const totalAmount = qntyVal * crateVal;
+    const totalAmount = qntyVal * baseRateVal;
 
     const newDetail = {
       id: Date.now(), // Unique ID for each addition
@@ -2101,13 +2100,11 @@ function PurchasesPageContent() {
 
   const calculateNetTotal = () => {
     const totalAmount = calculateTotalAmount();
-    const unloadingAmount = parseFloat(formData.unloading_amount || 0);
-    // Transport and labour always added to supplier total
-    const transportAmount = parseFloat(formData.transport_amount || 0);
-    const labourAmount = parseFloat(formData.labour_amount || 0);
+    const discountAmount = parseFloat(formData.discount || 0);
+    const carriageAmount = parseFloat(formData.transport_amount || 0);
 
-    // NOTE: Discount is applied to product purchase rates directly, so do NOT subtract discount again from total invoice amount
-    return Number((totalAmount + unloadingAmount + transportAmount + labourAmount).toFixed(2));
+    // Grand Total = Subtotal (on base rate) - Discount - Carriage Charges (loading/labour amount excluded)
+    return Number((totalAmount - discountAmount - carriageAmount).toFixed(2));
   };
 
   // Format amount: show decimals only when non-zero (e.g. 143575.00 → "143,575", 12.99 → "12.99")
@@ -2118,12 +2115,10 @@ function PurchasesPageContent() {
   };
 
   // Invoice helpers: compute display net and remaining due consistently (uses display_net_total when present)
-  // NOTE: Out-labour / Out-delivery are external cargo charges and should NOT be part of the
-  // supplier-facing invoice net. They are excluded from the fallback calculation below.
   const getInvoiceNet = (bill) => {
     if (!bill) return 0;
-    const fallback = (parseFloat(bill.total_amount || 0) + parseFloat(bill.unloading_amount || 0) + parseFloat(bill.transport_amount || 0) + parseFloat(bill.labour_amount || 0) + parseFloat(bill.fare_amount || 0)) - parseFloat(bill.discount || 0);
-    const net = parseFloat(bill.display_net_total ?? fallback);
+    const fallback = parseFloat(bill.total_amount || 0) - parseFloat(bill.discount || 0) - parseFloat(bill.transport_amount || 0);
+    const net = parseFloat(bill.display_net_total ?? bill.net_total ?? fallback);
     return Number.isFinite(net) ? Number(net.toFixed(2)) : 0;
   };
 
@@ -2301,11 +2296,6 @@ function PurchasesPageContent() {
       return;
     }
 
-    if (parseFloat(formData.out_delivery_amount || 0) > 0 && (!selectedCargoAccounts || selectedCargoAccounts.length === 0)) {
-      alert('select the cargo account first');
-      return;
-    }
-
     const hasCash = parseFloat(formData.cash_payment || 0) > 0;
     const hasBank = parseFloat(formData.bank_payment || 0) > 0;
     // Match sales: confirm when cash/bank is used, and always for purchase returns
@@ -2396,14 +2386,14 @@ function PurchasesPageContent() {
           fare_amount: formData.fare_amount,
           transport_amount: formData.transport_amount,
           labour_amount: formData.labour_amount,
-          out_labour_amount: formData.out_labour_amount,
-          out_delivery_amount: formData.out_delivery_amount,
-          incity_own_labour: formData.incity_own_labour,
-          incity_own_delivery: formData.incity_own_delivery,
-          incity_charges_total: formData.incity_charges_total,
-          include_incity: formData.include_incity,
+          out_labour_amount: 0,
+          out_delivery_amount: 0,
+          incity_own_labour: 0,
+          incity_own_delivery: 0,
+          incity_charges_total: 0,
+          include_incity: false,
           include_labour: formData.include_labour,
-          include_cargo_in_costprice: formData.include_cargo_in_costprice,
+          include_cargo_in_costprice: false,
           discount: formData.discount,
           payment: totalPayment,
           payment_type: paymentType,
@@ -2417,6 +2407,13 @@ function PurchasesPageContent() {
         }
         : {
           ...formData,
+          out_labour_amount: 0,
+          out_delivery_amount: 0,
+          incity_own_labour: 0,
+          incity_own_delivery: 0,
+          incity_charges_total: 0,
+          include_incity: false,
+          include_cargo_in_costprice: false,
           total_amount: calculatedTotalAmount.toString(),
           debit_account_id: debitAccountId,
           credit_account_id: creditAccountId,
@@ -2477,12 +2474,11 @@ function PurchasesPageContent() {
         const mergePurchaseBill = (freshData) => {
           const freshProductTotal = (freshData.purchase_details || []).reduce((s, d) => s + parseFloat(d.total_amount || 0), 0)
             || parseFloat(freshData.total_amount || 0);
-          const freshNetTotal = freshProductTotal
-            + parseFloat(freshData.unloading_amount || 0)
-            + parseFloat(freshData.transport_amount || 0)
-            + parseFloat(freshData.labour_amount || 0)
-            + parseFloat(freshData.fare_amount || 0)
-            - parseFloat(freshData.discount || 0);
+          const freshNetTotal = Number((
+            freshProductTotal
+            - parseFloat(freshData.discount || 0)
+            - parseFloat(freshData.transport_amount || 0)
+          ).toFixed(2));
 
           let freshCashPayment = parseFloat(freshData.cash_payment || 0);
           let freshBankPayment = parseFloat(freshData.bank_payment || 0);
@@ -4615,13 +4611,13 @@ function PurchasesPageContent() {
                       </Box>
 
                       <Box sx={PURCHASE_ENTRY_CELL_SX}>
-                        <Typography sx={PURCHASE_ENTRY_LABEL_SX}>WIDTH</Typography>
+                        <Typography sx={PURCHASE_ENTRY_LABEL_SX}>WIDTH (IN)</Typography>
                         <TextField
                           id="purchase-width-input"
                           fullWidth
                           size="small"
                           type="number"
-                          placeholder="W"
+                          placeholder="W (in)"
                           value={productFormData.width ?? ''}
                           onChange={(e) => handleDimensionChange('width', e.target.value)}
                           onFocus={(e) => e.target.select()}
@@ -4631,12 +4627,12 @@ function PurchasesPageContent() {
                       </Box>
 
                       <Box sx={PURCHASE_ENTRY_CELL_SX}>
-                        <Typography sx={PURCHASE_ENTRY_LABEL_SX}>HEIGHT</Typography>
+                        <Typography sx={PURCHASE_ENTRY_LABEL_SX}>HEIGHT (IN)</Typography>
                         <TextField
                           fullWidth
                           size="small"
                           type="number"
-                          placeholder="H"
+                          placeholder="H (in)"
                           value={productFormData.height ?? ''}
                           onChange={(e) => handleDimensionChange('height', e.target.value)}
                           onFocus={(e) => e.target.select()}
@@ -4849,7 +4845,7 @@ function PurchasesPageContent() {
                         <TextField
                           fullWidth
                           size="small"
-                          value={parseFloat(productFormData.qnty || 0) * parseFloat(productFormData.crate || productFormData.unit_rate || 0)}
+                          value={(parseFloat(productFormData.qnty || 0) * parseFloat(productFormData.base_rate || productFormData.crate || productFormData.unit_rate || 0)).toFixed(2)}
                           InputProps={{ readOnly: true }}
                           sx={PURCHASE_ENTRY_CONTROL_SX}
                         />
@@ -4894,15 +4890,15 @@ function PurchasesPageContent() {
 
               {/* Product List Table */}
               <Box sx={{ px: 3, pb: 2, borderBottom: 1, borderColor: 'divider' }}>
-                <TableContainer component={Paper} sx={{ maxHeight: 300, border: '1px solid #e9ecef' }}>
-                  <Table stickyHeader size="small">
+                <TableContainer component={Paper} sx={{ border: '1px solid #e9ecef', overflowX: 'auto', overflowY: 'visible' }}>
+                  <Table size="small">
                     <TableHead>
                       <TableRow sx={{ bgcolor: '#dce6f1', '& th': { bgcolor: '#dce6f1 !important' } }}>
                         <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>S. No</TableCell>
                         <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>Product</TableCell>
                         <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>Comments</TableCell>
-                        <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>Width</TableCell>
-                        <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>Height</TableCell>
+                        <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>Width (in)</TableCell>
+                        <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>Height (in)</TableCell>
                         <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>Pcs</TableCell>
                         <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>Qty (Ft)</TableCell>
                         <TableCell sx={PURCHASE_ENTRY_TABLE_HEAD_SX}>BASE RATE</TableCell>
@@ -4963,7 +4959,7 @@ function PurchasesPageContent() {
                                           const w = parseFloat(newW) || 0;
                                           const h = parseFloat(d.height) || 0;
                                           const pcs = parseFloat(d.pcs) || 1;
-                                          const newQuantity = (w > 0 && h > 0) ? String(Number((w * h * pcs).toFixed(2))) : d.qnty;
+                                          const newQuantity = (w > 0 && h > 0) ? String(Number((((w * h) / 144) * pcs).toFixed(2))) : d.qnty;
                                           return {
                                             ...d,
                                             width: newW,
@@ -4991,7 +4987,7 @@ function PurchasesPageContent() {
                                           const w = parseFloat(d.width) || 0;
                                           const h = parseFloat(newH) || 0;
                                           const pcs = parseFloat(d.pcs) || 1;
-                                          const newQuantity = (w > 0 && h > 0) ? String(Number((w * h * pcs).toFixed(2))) : d.qnty;
+                                          const newQuantity = (w > 0 && h > 0) ? String(Number((((w * h) / 144) * pcs).toFixed(2))) : d.qnty;
                                           return {
                                             ...d,
                                             height: newH,
@@ -5019,7 +5015,7 @@ function PurchasesPageContent() {
                                           const w = parseFloat(d.width) || 0;
                                           const h = parseFloat(d.height) || 0;
                                           const pcs = parseFloat(newPcs) || 1;
-                                          const newQuantity = (w > 0 && h > 0) ? String(Number((w * h * pcs).toFixed(2))) : d.qnty;
+                                          const newQuantity = (w > 0 && h > 0) ? String(Number((((w * h) / 144) * pcs).toFixed(2))) : d.qnty;
                                           return {
                                             ...d,
                                             pcs: newPcs,
@@ -5089,6 +5085,7 @@ function PurchasesPageContent() {
                                         const updatedDetails = prev.purchase_details.map((d, i) => {
                                           if (i !== index) return d;
                                           const crateVal = parseFloat(newCrate || 0);
+                                          const baseVal = parseFloat(d.base_rate !== undefined && d.base_rate !== null && d.base_rate !== '' ? d.base_rate : (d.original_crate || crateVal || 0));
                                           const tempVal = parseFloat(d.temper_amount || 0);
                                           const computedCost = (crateVal + tempVal).toFixed(2);
                                           return {
@@ -5096,7 +5093,7 @@ function PurchasesPageContent() {
                                             crate: newCrate,
                                             unit_rate: newCrate,
                                             cost_rate: computedCost,
-                                            total_amount: (parseFloat(d.qnty || 0) * crateVal).toFixed(2)
+                                            total_amount: (parseFloat(d.qnty || 0) * baseVal).toFixed(2)
                                           };
                                         });
                                         return { ...prev, purchase_details: updatedDetails };
@@ -5382,84 +5379,14 @@ function PurchasesPageContent() {
                       </Box>
                     </Box>
 
-                    {/* Row 2: Total + Incity (left) | Notes + Cargo (right) */}
+                    {/* Row 2: Total Payment (left) | Notes (right) */}
                     <Box sx={PURCHASE_PAYMENT_ROW2_SX}>
-                      <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1, height: '100%' }}>
+                      <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
                         <Typography sx={PURCHASE_ENTRY_LABEL_SX}>TOTAL PAYMENT</Typography>
                         <PurchaseAmountTotal
                           variant="large"
                           value={parseFloat(formData.cash_payment || 0) + parseFloat(formData.bank_payment || 0)}
                         />
-
-                        <Box sx={{ ...PURCHASE_CHARGE_BOX_SX, mt: 0.5, flex: 1 }}>
-                          <Typography sx={PURCHASE_CHARGE_BOX_TITLE_SX}>Incity</Typography>
-                          <Box sx={PURCHASE_INCLUDE_BAR_SX}>
-                            <FormControlLabel
-                              control={
-                                <Checkbox
-                                  checked={formData.include_incity || false}
-                                  onChange={(e) => {
-                                    const newInclude = e.target.checked;
-                                    setFormData(prev => {
-                                      const incityAmount = parseFloat(prev.incity_own_labour || 0) + parseFloat(prev.incity_own_delivery || 0);
-                                      const updatedDetails = handleIncityDistribution(newInclude, incityAmount, prev.purchase_details, prev);
-                                      return { ...prev, include_incity: newInclude, purchase_details: updatedDetails };
-                                    });
-                                  }}
-                                  size="small"
-                                  sx={{ color: BRAND.primary.blue }}
-                                />
-                              }
-                              label="Include Incity Charges"
-                            />
-                          </Box>
-                          <Box sx={PURCHASE_CHARGE_BODY_SX}>
-                            <Box sx={PURCHASE_CHARGE_INNER_GRID_SX}>
-                              <Box>
-                                <Typography component="label" sx={PURCHASE_FIELD_LABEL_SX}>Own Labour</Typography>
-                                <TextField
-                                  fullWidth
-                                  size="small"
-                                  type="number"
-                                  value={formData.incity_own_labour || ''}
-                                  onChange={(e) => {
-                                    const newVal = e.target.value;
-                                    setFormData(prev => {
-                                      const incityAmount = parseFloat(newVal || 0) + parseFloat(prev.incity_own_delivery || 0);
-                                      const updatedDetails = handleIncityDistribution(prev.include_incity, incityAmount, prev.purchase_details, prev);
-                                      return { ...prev, incity_own_labour: newVal, purchase_details: updatedDetails };
-                                    });
-                                  }}
-                                  inputProps={{ min: 0 }}
-                                  sx={PURCHASE_ENTRY_CONTROL_SX}
-                                />
-                              </Box>
-                              <Box>
-                                <Typography component="label" sx={PURCHASE_FIELD_LABEL_SX}>Own Delivery</Typography>
-                                <TextField
-                                  fullWidth
-                                  size="small"
-                                  type="number"
-                                  value={formData.incity_own_delivery || ''}
-                                  onChange={(e) => {
-                                    const newVal = e.target.value;
-                                    setFormData(prev => {
-                                      const incityAmount = parseFloat(prev.incity_own_labour || 0) + parseFloat(newVal || 0);
-                                      const updatedDetails = handleIncityDistribution(prev.include_incity, incityAmount, prev.purchase_details, prev);
-                                      return { ...prev, incity_own_delivery: newVal, purchase_details: updatedDetails };
-                                    });
-                                  }}
-                                  inputProps={{ min: 0 }}
-                                  sx={PURCHASE_ENTRY_CONTROL_SX}
-                                />
-                              </Box>
-                            </Box>
-                            <PurchaseAmountTotal
-                              label="Charges Total"
-                              value={parseFloat(formData.incity_charges_total || 0)}
-                            />
-                          </Box>
-                        </Box>
                       </Box>
 
                       <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1, height: '100%' }}>
@@ -5529,10 +5456,10 @@ function PurchasesPageContent() {
                         />
                       </Box>
 
-                      {/* DELIVERY CHARGES */}
+                      {/* CARRIAGE CHARGES */}
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                         <Typography variant="body2" sx={{ fontWeight: 'bold', flex: 1, textAlign: 'right' }}>
-                          DELIVERY CHARGES
+                          CARRIAGE CHARGES
                         </Typography>
                         <TextField
                           size="small"

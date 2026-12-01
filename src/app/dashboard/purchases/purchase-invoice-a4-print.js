@@ -316,11 +316,12 @@ function renderFooterHtml(bill, ctx) {
 
   const bankLabel = bill?.bank_title ? `Bank Payment (${bill.bank_title})` : 'Bank Payment';
   let right = `<table class="pi-sum-table">
-    <tr><td>Bill Amount</td><td>${esc(fmtAmt(bill.total_amount || 0))}</td></tr>
-    <tr><td>Labour</td><td>${esc(fmtAmt(bill.labour_amount || 0))}</td></tr>
-    <tr><td>Transport</td><td>${esc(fmtAmt(bill.transport_amount || 0))}</td></tr>`;
+    <tr><td>Bill Amount</td><td>${esc(fmtAmt(bill.total_amount || 0))}</td></tr>`;
   if (parseFloat(bill.discount || 0) > 0) {
     right += `<tr><td>Discount</td><td>-${esc(fmtAmt(bill.discount))}</td></tr>`;
+  }
+  if (parseFloat(bill.transport_amount || 0) > 0) {
+    right += `<tr><td>Carriage Charges</td><td>-${esc(fmtAmt(bill.transport_amount))}</td></tr>`;
   }
   right += `<tr class="pi-highlight"><td>Total Amount</td><td>${esc(fmtAmt(getInvoiceNet(bill)))}</td></tr>
     <tr><td>Cash</td><td>${esc(fmtAmt(bill.cash_payment || 0))}</td></tr>
@@ -582,10 +583,11 @@ function FooterSection({ bill, ctx }) {
         <table className="pi-sum-table">
           <tbody>
             <tr><td>Bill Amount</td><td>{fmtAmt(bill.total_amount || 0)}</td></tr>
-            <tr><td>Labour</td><td>{fmtAmt(bill.labour_amount || 0)}</td></tr>
-            <tr><td>Transport</td><td>{fmtAmt(bill.transport_amount || 0)}</td></tr>
             {parseFloat(bill.discount || 0) > 0 && (
               <tr><td>Discount</td><td>-{fmtAmt(bill.discount)}</td></tr>
+            )}
+            {parseFloat(bill.transport_amount || 0) > 0 && (
+              <tr><td>Carriage Charges</td><td>-{fmtAmt(bill.transport_amount)}</td></tr>
             )}
             <tr className="pi-highlight"><td>Total Amount</td><td>{fmtAmt(getInvoiceNet(bill))}</td></tr>
             <tr><td>Cash</td><td>{fmtAmt(bill.cash_payment || 0)}</td></tr>

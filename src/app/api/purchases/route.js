@@ -1047,10 +1047,9 @@ export async function POST(request) {
       return errorResponse('Valid payment type is required (CASH, CHEQUE, BANK_TRANSFER)');
     }
 
-    // Calculate net total: product subtotal + internal charges (unloading, fare, transport, labour)
-    // NOTE: Product rates/subtotal already incorporate the discount, so discount is not subtracted again from total invoice amount
-    // OUT charges (out_labour/out_delivery) are treated as external and should NOT be included in the supplier-facing net_total
-    const net_total = safeParseFloat(total_amount) + safeParseFloat(unloading_amount) + safeParseFloat(fare_amount) + safeParseFloat(transport_amount) + safeParseFloat(labour_amount);
+    // Calculate net total: product subtotal (base rate) - discount - carriage/transport charges
+    // Loading/labour/unloading amounts are NOT included in Grand Total
+    const net_total = Number((safeParseFloat(total_amount) - safeParseFloat(discount) - safeParseFloat(transport_amount)).toFixed(2));
 
     // Update payment amount to use total payment from split payments
     // payment is now calculated as totalPaymentAmount
@@ -1275,8 +1274,8 @@ export async function POST(request) {
       const ledgerEntries = [];
       let runningSupplierBalance = 0;
 
-      // Calculate supplier amount — includes product + unloading + fare + labour + delivery (matches net_total, OUT charges excluded)
-      const supplierAmount = safeParseFloat(total_amount) + safeParseFloat(unloading_amount) + safeParseFloat(fare_amount) + safeParseFloat(labour_amount) + safeParseFloat(transport_amount);
+      // Calculate supplier amount — matches Grand Total: subtotal - discount - carriage/transport charges (loading/labour excluded)
+      const supplierAmount = Number((safeParseFloat(total_amount) - safeParseFloat(discount) - safeParseFloat(transport_amount)).toFixed(2));
 
       // 1. Supplier Account Entry — includes product + labour + delivery (OUT charges are NOT included)
       if (cus_id) {
@@ -1784,8 +1783,8 @@ export async function PUT(request) {
       return isNaN(parsed) ? defaultValue : parsed;
     };
 
-    // Calculate net total: exclude OUT charges (they are posted separately as external expenses)
-    const net_total = safeParseFloat(total_amount) + safeParseFloat(unloading_amount) + safeParseFloat(fare_amount) + safeParseFloat(transport_amount) + safeParseFloat(labour_amount);
+    // Calculate net total: subtotal (base rate) - discount - carriage/transport charges (loading/labour excluded)
+    const net_total = Number((safeParseFloat(total_amount) - safeParseFloat(discount) - safeParseFloat(transport_amount)).toFixed(2));
 
     // Check if purchase exists
     const existingPurchase = await prisma.purchase.findUnique({
@@ -2042,8 +2041,8 @@ export async function PUT(request) {
 
       const isReturnPUT = purchase_type === 'return' || existingPurchase.bill_type === 'PURCHASE_RETURN';
 
-      // Calculate supplier amount — includes product + unloading + fare + labour + delivery (matches net_total, OUT charges excluded)
-      const supplierAmount = safeParseFloat(total_amount) + safeParseFloat(unloading_amount) + safeParseFloat(fare_amount) + safeParseFloat(labour_amount) + safeParseFloat(transport_amount);
+      // Calculate supplier amount — matches Grand Total: subtotal - discount - carriage/transport charges (loading/labour excluded)
+      const supplierAmount = Number((safeParseFloat(total_amount) - safeParseFloat(discount) - safeParseFloat(transport_amount)).toFixed(2));
 
       // 1. Supplier Account Entry
       if (cus_id) {
