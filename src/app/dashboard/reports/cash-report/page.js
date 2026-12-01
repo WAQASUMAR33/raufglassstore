@@ -36,9 +36,12 @@ const fmtAmt = (val) => {
 
 // Map ledger amounts to correct debit/credit columns based on entry values
 const getLedgerEntryDisplayAmounts = (entry) => {
+  // DB convention for Cash accounts: closing = opening - debit_amount + credit_amount
+  // Cash In  (Sale / Receiving / Transfer From ...) -> DB credit_amount -> UI Debit (Green)
+  // Cash Out (Payment / Expense / Transfer To ...)  -> DB debit_amount  -> UI Credit (Red)
   return {
-    debit: parseFloat(entry.debit_amount || 0),
-    credit: parseFloat(entry.credit_amount || 0)
+    debit: parseFloat(entry.credit_amount || 0),
+    credit: parseFloat(entry.debit_amount || 0),
   };
 };
 

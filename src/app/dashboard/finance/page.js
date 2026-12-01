@@ -1021,7 +1021,12 @@ const getLedgerEntryDisplayAmounts = (entry) => {
 
   const customer = entry.customer;
   const categoryTitle = (customer?.customer_category?.cus_cat_title || '').toLowerCase();
-  const isCashBank = categoryTitle.includes('cash') || categoryTitle.includes('bank');
+  const typeTitle = (customer?.customer_type?.cus_type_title || '').toLowerCase();
+  const isCashBank =
+    categoryTitle.includes('cash') ||
+    categoryTitle.includes('bank') ||
+    typeTitle.includes('cash') ||
+    typeTitle.includes('bank');
 
   if (isCashBank) {
     const type = (entry.ledger_type || '').toLowerCase();

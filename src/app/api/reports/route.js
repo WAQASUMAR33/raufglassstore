@@ -611,7 +611,7 @@ async function getCashReport(startDate, endDate) {
     openingBalance = firstEntry ? parseFloat(firstEntry.opening_balance || 0) : 0;
   }
 
-  // Re-calculate running balances for entries in period
+  // Re-calculate running balances for entries in period (DB formula: closing = opening - debit + credit)
   let runningBal = openingBalance;
   if (ledgerEntries.length > 0) {
     for (let i = 0; i < ledgerEntries.length; i++) {
@@ -619,7 +619,7 @@ async function getCashReport(startDate, endDate) {
       const debit = parseFloat(e.debit_amount || 0);
       const credit = parseFloat(e.credit_amount || 0);
       e.opening_balance = runningBal;
-      runningBal = runningBal + debit - credit;
+      runningBal = runningBal - debit + credit;
       e.closing_balance = runningBal;
     }
   }
@@ -669,8 +669,9 @@ async function getCashReport(startDate, endDate) {
   };
   const ledgerEntriesForSummary = ledgerEntries.filter((l) => !isCashBankMemo(l));
 
-  const totalLedgerDebit = ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.debit_amount || 0), 0);
-  const totalLedgerCredit = ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.credit_amount || 0), 0);
+  // Cash account (asset): DB credit_amount = Cash In (UI Debit), DB debit_amount = Cash Out (UI Credit)
+  const totalLedgerDebit = ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.credit_amount || 0), 0);
+  const totalLedgerCredit = ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.debit_amount || 0), 0);
 
   const summary = {
     openingBalance,
@@ -791,15 +792,17 @@ async function getBankReport(startDate, endDate) {
   };
   const ledgerEntriesForSummary = ledgerEntries.filter((l) => !isBankMemo(l));
 
-  // Bank account (asset): debit = deposit (in), credit = withdrawal (out)
+  // Bank account (asset): DB credit_amount = deposit / Money In (UI Debit), DB debit_amount = withdrawal / Money Out (UI Credit)
+  const totalBankDebit = ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.credit_amount || 0), 0);
+  const totalBankCredit = ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.debit_amount || 0), 0);
   const summary = {
     totalLedgerEntries: ledgerEntriesForSummary.length,
-    totalLedgerDebit: ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.debit_amount), 0),
-    totalLedgerCredit: ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.credit_amount), 0),
+    totalLedgerDebit: totalBankDebit,
+    totalLedgerCredit: totalBankCredit,
     totalBankSales: bankSales.reduce((sum, s) => sum + parseFloat(s.payment), 0),
     totalBankPurchases: bankPurchases.reduce((sum, p) => sum + parseFloat(p.payment), 0),
-    bankIn: ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.debit_amount), 0) + bankSales.reduce((sum, s) => sum + parseFloat(s.payment), 0),
-    bankOut: ledgerEntriesForSummary.reduce((sum, l) => sum + parseFloat(l.credit_amount), 0) + bankPurchases.reduce((sum, p) => sum + parseFloat(p.payment), 0)
+    bankIn: totalBankDebit + bankSales.reduce((sum, s) => sum + parseFloat(s.payment), 0),
+    bankOut: totalBankCredit + bankPurchases.reduce((sum, p) => sum + parseFloat(p.payment), 0)
   };
 
   return NextResponse.json({

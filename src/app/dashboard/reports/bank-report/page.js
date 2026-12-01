@@ -21,17 +21,13 @@ const fmtAmt = (val) => {
 // Map ledger amounts to correct debit/credit columns based on trnx_type
 // This matches the logic used in the finance ledger page
 const getLedgerEntryDisplayAmounts = (entry) => {
-  const debitAmt = parseFloat(entry.debit_amount || 0);
-  const creditAmt = parseFloat(entry.credit_amount || 0);
-  const entryAmount = debitAmt > 0 ? debitAmt : creditAmt;
-
-  if (entry.trnx_type === 'DEBIT') {
-    return { debit: entryAmount, credit: 0 };
-  } else if (entry.trnx_type === 'CREDIT') {
-    return { debit: 0, credit: entryAmount };
-  } else {
-    return { debit: debitAmt, credit: creditAmt };
-  }
+  // DB convention for Bank accounts: closing = opening - debit_amount + credit_amount
+  // Money IN (Deposit / Transfer From ...) -> DB credit_amount -> UI Debit (Green)
+  // Money OUT (Payment / Transfer To ...)  -> DB debit_amount  -> UI Credit (Red)
+  return {
+    debit: parseFloat(entry.credit_amount || 0),
+    credit: parseFloat(entry.debit_amount || 0),
+  };
 };
 
 /** ORDER memo lines (equal D/C) — exclude from summary totals; columns still use D=deposit in, C=withdrawal out. */
