@@ -2347,11 +2347,6 @@ function PurchasesPageContent() {
       return;
     }
 
-    if (purchaseType === 'new' && !formData.vehicle_no) {
-      alert('Please select a vehicle');
-      return;
-    }
-
     if (purchaseType === 'return' && !selectedPurchaseForReturn) {
       alert('Please select a purchase to return');
       return;
@@ -2470,9 +2465,10 @@ function PurchasesPageContent() {
           payment_type: paymentType,
           cash_payment: cashPayment,
           bank_payment: bankPayment,
-          vehicle_no: formData.vehicle_no,
-          invoice_number: formData.invoice_number,
-          dc_no: formData.dc_no || null,
+          vehicle_no: formData.vehicle_no?.trim() || null,
+          invoice_number: formData.invoice_number?.trim() || null,
+          dc_no: formData.dc_no?.trim() || null,
+          purchase_type: purchaseType,
           updated_by: currentUser?.user_id,
           purchase_details: slimPurchaseDetailsForApi(formData.purchase_details),
         }
@@ -4428,7 +4424,7 @@ function PurchasesPageContent() {
                     <TextField
                       fullWidth
                       size="small"
-                      placeholder={purchaseType === 'new' ? 'Enter invoice number' : 'Enter return invoice number'}
+                      placeholder={purchaseType === 'new' ? 'Invoice number (optional)' : 'Return invoice number (optional)'}
                       value={formData.invoice_number || ''}
                       onChange={(e) => setFormData(prev => ({ ...prev, invoice_number: e.target.value }))}
                       onFocus={(e) => e.target.select()}
@@ -4443,7 +4439,7 @@ function PurchasesPageContent() {
                     <TextField
                       fullWidth
                       size="small"
-                      placeholder="e.g. DC-101"
+                      placeholder="DC number (optional)"
                       value={formData.dc_no || ''}
                       onChange={(e) => setFormData(prev => ({ ...prev, dc_no: e.target.value }))}
                       onFocus={(e) => e.target.select()}
@@ -4454,16 +4450,15 @@ function PurchasesPageContent() {
                   {purchaseType === 'new' && (
                     <Box sx={PURCHASE_ENTRY_CELL_SX}>
                       <Typography sx={PURCHASE_ENTRY_LABEL_SX}>
-                        VEHICLE <Box component="span" sx={{ color: 'error.main' }}>*</Box>
+                        VEHICLE
                       </Typography>
                       <TextField
                         fullWidth
                         size="small"
-                        placeholder="Enter vehicle number..."
+                        placeholder="Vehicle number (optional)"
                         value={formData.vehicle_no}
                         onChange={(e) => setFormData(prev => ({ ...prev, vehicle_no: e.target.value }))}
                         onFocus={(e) => e.target.select()}
-                        required
                         sx={PURCHASE_ENTRY_CONTROL_SX}
                       />
                     </Box>
@@ -5555,11 +5550,16 @@ function PurchasesPageContent() {
                         />
                       </Box>
 
-                      {/* LABOUR */}
+                      {/* LOADING / LABOUR */}
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                        <Typography variant="body2" sx={{ fontWeight: 'bold', flex: 1, textAlign: 'right' }}>
-                          LABOUR
-                        </Typography>
+                        <Box sx={{ flex: 1, textAlign: 'right' }}>
+                          <Typography variant="body2" sx={{ fontWeight: 'bold' }}>
+                            LOADING / LABOUR
+                          </Typography>
+                          <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', fontSize: '0.68rem', lineHeight: 1.2 }}>
+                            Paid from Cash Account
+                          </Typography>
+                        </Box>
                         <TextField
                           size="small"
                           type="number"

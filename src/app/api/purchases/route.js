@@ -354,6 +354,30 @@ async function applyPurchaseStockDeltas(byStore, updatedBy, tx) {
   );
 }
 
+async function findCashAccount(tx) {
+  const exact = await tx.customer.findFirst({
+    where: { cus_name: 'Cash Account' },
+    select: { cus_id: true, cus_name: true }
+  });
+  if (exact) return exact;
+
+  const byCat = await tx.customer.findFirst({
+    where: {
+      OR: [
+        { customer_category: { cus_cat_title: 'Cash Account' } },
+        { customer_category: { cus_cat_title: { contains: 'Cash Account' } } },
+        { customer_category: { cus_cat_title: { contains: 'Cash' } } }
+      ],
+      NOT: [
+        { cus_name: { contains: 'Cash Sales' } },
+        { cus_name: { contains: 'cash purchase' } }
+      ]
+    },
+    select: { cus_id: true, cus_name: true }
+  });
+  return byCat || null;
+}
+
 function collectPutLedgerAccountIds(body, extras = {}) {
   const ids = new Set();
   const add = (v) => {
@@ -367,6 +391,7 @@ function collectPutLedgerAccountIds(body, extras = {}) {
   if (Array.isArray(body.cargo_account_ids)) body.cargo_account_ids.forEach(add);
   if (extras.labourAccountId) add(extras.labourAccountId);
   if (extras.incityCashAccountId) add(extras.incityCashAccountId);
+  if (extras.cashAccountId) add(extras.cashAccountId);
   return ids;
 }
 
@@ -407,7 +432,8 @@ function getPurchaseLedgerWhere(id) {
               { details: { contains: 'Out Delivery' } },
               { details: { contains: 'Out Labour' } },
               { details: { contains: 'Incity Charges' } },
-              { details: { contains: 'Cargo/Out Charges' } }
+              { details: { contains: 'Cargo/Out Charges' } },
+              { details: { contains: 'Loading / Labour' } }
             ]
           }
         ]
@@ -1306,8 +1332,8 @@ export async function POST(request) {
         cash_payment: Number(cashPaymentAmount.toFixed(2)),
         bank_payment: Number(bankPaymentAmount.toFixed(2)),
         bank_title: isSplitPayment && bankPaymentAmount > 0 ? 'Bank Payment' : null,
-        vehicle_no: vehicle_no || null,
-        invoice_number: invoice_number || null,
+        vehicle_no: vehicle_no ? String(vehicle_no).trim() : null,
+        invoice_number: invoice_number ? String(invoice_number).trim() : null,
         dc_no: dc_no ? String(dc_no).trim() : null,
         updated_by: updated_by ? safeParseInt(updated_by) : null,
         ...(postCreatedAt ? { created_at: postCreatedAt } : {})
@@ -1545,14 +1571,17 @@ export async function POST(request) {
       }
 
       // 4. Cash Account Entry (if cash payment exists)
-      // Resolve cash account — never use the supplier ID as cash account
-      const resolvedCashAccountId = (creditAccountIdInt && creditAccountIdInt !== cus_id) ? creditAccountIdInt : null;
-      const effectiveCashAccountId = resolvedCashAccountId || await (async () => {
-        const cashCat = await tx.customerCategory.findFirst({ where: { cus_cat_title: { contains: 'Cash' } } });
-        if (!cashCat) return null;
-        const acc = await tx.customer.findFirst({ where: { cus_category: cashCat.cus_cat_id }, select: { cus_id: true } });
-        return acc?.cus_id || null;
-      })();
+      // Resolve cash account — never use the supplier ID or bank account ID as cash account
+      const defaultCashAccount = (cashPaymentAmount > 0 || safeParseFloat(labour_amount || 0) > 0)
+        ? await findCashAccount(tx)
+        : null;
+      const resolvedCashAccountId = (
+        creditAccountIdInt &&
+        creditAccountIdInt !== cus_id &&
+        creditAccountIdInt !== usedBankAccountId &&
+        creditAccountIdInt !== bankAccountIdInt
+      ) ? creditAccountIdInt : null;
+      const effectiveCashAccountId = resolvedCashAccountId || defaultCashAccount?.cus_id || null;
 
       if (cashPaymentAmount > 0 && effectiveCashAccountId) {
         const cashAccountData = await tx.customer.findUnique({
@@ -1578,6 +1607,7 @@ export async function POST(request) {
           closing_balance: cashClosing,
           bill_no: newPurchase.pur_id.toString(),
           trnx_type: isReturn ? 'CREDIT' : 'DEBIT',
+          ledger_type: isReturn ? 'Purchase Return' : 'Purchase',
           details: `${isReturn ? 'Cash Refund from' : 'Payment to'} ${supplierForPaymentCash?.cus_name || 'Supplier'} — Cash Account${vehicle_no ? ` (Vehicle: ${vehicle_no})` : ''}`,
           payments: cashPaymentAmount,
           cash_payment: cashPaymentAmount,
@@ -1587,6 +1617,49 @@ export async function POST(request) {
 
         ledgerEntries.push(cashEntry);
         console.log(`💵 Cash Account Entry Created: Opening=${cashEntry.opening_balance}, Debit=${cashEntry.debit_amount}, Credit=${cashEntry.credit_amount}, Closing=${cashEntry.closing_balance}`);
+      }
+
+      // 4b. Loading / Labour Payment from Cash Account (deducted from Cash Account directly)
+      const loadingLabourAmt = safeParseFloat(labour_amount || 0);
+      if (loadingLabourAmt > 0) {
+        const loadingCashAccount = defaultCashAccount || await findCashAccount(tx);
+        if (loadingCashAccount) {
+          const priorCashEntries = ledgerEntries.filter(e => e.cus_id === loadingCashAccount.cus_id);
+          const loadingOpeningBalance = priorCashEntries.length > 0
+            ? priorCashEntries[priorCashEntries.length - 1].closing_balance
+            : await resolveOpeningBalance(tx, loadingCashAccount.cus_id, newPurchase.created_at);
+
+          const supplierForLoading = cus_id
+            ? await tx.customer.findUnique({ where: { cus_id: parseInt(cus_id) }, select: { cus_name: true } })
+            : null;
+
+          const loadingDebit = isReturn ? 0 : loadingLabourAmt;
+          const loadingCredit = isReturn ? loadingLabourAmt : 0;
+          const loadingClosing = isReturn
+            ? (loadingOpeningBalance + loadingLabourAmt)
+            : (loadingOpeningBalance - loadingLabourAmt);
+
+          const loadingCashEntry = createLedgerEntry({
+            cus_id: loadingCashAccount.cus_id,
+            opening_balance: loadingOpeningBalance,
+            debit_amount: loadingDebit,
+            credit_amount: loadingCredit,
+            closing_balance: loadingClosing,
+            bill_no: newPurchase.pur_id.toString(),
+            trnx_type: isReturn ? 'CREDIT' : 'DEBIT',
+            ledger_type: isReturn ? 'Purchase Return' : 'Purchase',
+            details: `${isReturn ? 'Loading / Labour Refund - Purchase Return' : 'Loading / Labour Payment - Purchase'} #${newPurchase.pur_id} - ${supplierForLoading?.cus_name || 'Supplier'}${invoice_number ? ` (Inv: ${invoice_number})` : ''}${vehicle_no ? ` - Vehicle: ${vehicle_no}` : ''}`,
+            payments: loadingLabourAmt,
+            cash_payment: loadingLabourAmt,
+            bank_payment: 0,
+            updated_by: updated_by ? parseInt(updated_by) : null
+          });
+
+          ledgerEntries.push(loadingCashEntry);
+          console.log(`🏗️ Loading/Labour Cash Entry: Account=${loadingCashAccount.cus_name} (ID: ${loadingCashAccount.cus_id}), Opening=${loadingCashEntry.opening_balance}, Debit=${loadingCashEntry.debit_amount}, Credit=${loadingCashEntry.credit_amount}, Closing=${loadingCashEntry.closing_balance}`);
+        } else {
+          console.warn('⚠️ Loading/labour amount present but Cash Account not found — skipping cash deduction');
+        }
       }
 
       // --- CARGO / OUT CHARGES LEDGER POSTINGS ---
@@ -1871,6 +1944,7 @@ export async function PUT(request) {
       invoice_number,
       dc_no,
       updated_by,
+      purchase_type = 'new',
       purchase_details = [],
       date = null,
       created_at: body_created_at = null
@@ -2027,8 +2101,8 @@ export async function PUT(request) {
           cash_payment: cashPaymentAmt,
           bank_payment: bankPaymentAmt,
           payment_type: normalizedPaymentType,
-          vehicle_no: vehicle_no || null,
-          invoice_number: invoice_number || null,
+          vehicle_no: vehicle_no ? String(vehicle_no).trim() : null,
+          invoice_number: invoice_number ? String(invoice_number).trim() : null,
           dc_no: dc_no !== undefined ? (dc_no ? String(dc_no).trim() : null) : existingPurchase.dc_no,
           updated_by: updated_by || existingPurchase.updated_by,
           created_at: ledgerCreatedAt
@@ -2091,6 +2165,7 @@ export async function PUT(request) {
       const outDeliveryAmtPUT = safeParseFloat(out_delivery_amount || 0);
       const totalOutChargesPUT = outLabourAmtPUT + outDeliveryAmtPUT;
       const incityTotalPUT = safeParseFloat(incity_own_labour || 0) + safeParseFloat(incity_own_delivery || 0);
+      const loadingLabourAmtPUT = safeParseFloat(labour_amount || 0);
       const bankAccIdForEntry = bankAccountIdInt || (normalizedPaymentType === 'BANK_TRANSFER' ? (credit_account_id || null) : null);
 
       let cargoIdsPUT = [];
@@ -2122,28 +2197,19 @@ export async function PUT(request) {
         });
       }
 
-      let incityCashAccountPUT = null;
-      if (incityTotalPUT > 0) {
-        const cashAccPUT = await tx.customer.findFirst({
-          where: {
-            OR: [
-              { customer_category: { cus_cat_title: 'Cash Account' } },
-              { cus_name: 'Cash Account' },
-              { customer_category: { cus_cat_title: { contains: 'Cash Account' } } }
-            ],
-            NOT: [
-              { cus_name: { contains: 'Cash Sales' } },
-              { cus_name: { contains: 'cash purchase' } }
-            ]
-          },
-          select: { cus_id: true, cus_name: true }
-        });
-        incityCashAccountPUT = cashAccPUT;
+      let cashAccountPUT = null;
+      if (cashPaymentAmt > 0 || loadingLabourAmtPUT > 0 || incityTotalPUT > 0) {
+        cashAccountPUT = await findCashAccount(tx);
       }
+      const incityCashAccountPUT = incityTotalPUT > 0 ? cashAccountPUT : null;
 
       const accountIdsToResolve = collectPutLedgerAccountIds(
         { cus_id, credit_account_id, bank_account_id: bankAccIdForEntry, cargo_account_id, cargo_account_ids: cargoIdsPUT },
-        { labourAccountId: labourAccountPUT?.cus_id, incityCashAccountId: incityCashAccountPUT?.cus_id }
+        {
+          labourAccountId: labourAccountPUT?.cus_id,
+          incityCashAccountId: incityCashAccountPUT?.cus_id,
+          cashAccountId: cashAccountPUT?.cus_id
+        }
       );
 
       const openingBalanceMap = new Map();
@@ -2222,14 +2288,20 @@ export async function PUT(request) {
       }
 
       // 3. Cash Account Entry (if cash was paid)
-      if (cashPaymentAmt > 0 && credit_account_id) {
-        const cashOpeningBalance = openingForAccount(parseInt(credit_account_id, 10));
+      const cashAccIdForEntry = (
+        credit_account_id &&
+        parseInt(credit_account_id, 10) !== parseInt(cus_id, 10) &&
+        parseInt(credit_account_id, 10) !== parseInt(bankAccIdForEntry || 0, 10)
+      ) ? parseInt(credit_account_id, 10) : (cashAccountPUT?.cus_id || null);
+
+      if (cashPaymentAmt > 0 && cashAccIdForEntry) {
+        const cashOpeningBalance = openingForAccount(cashAccIdForEntry);
         const cashDebit = isReturnPUT ? 0 : cashPaymentAmt;
         const cashCredit = isReturnPUT ? cashPaymentAmt : 0;
         const cashClosing = isReturnPUT ? (cashOpeningBalance + cashPaymentAmt) : (cashOpeningBalance - cashPaymentAmt);
 
         const cashEntry = createLedgerEntry({
-          cus_id: credit_account_id,
+          cus_id: cashAccIdForEntry,
           opening_balance: cashOpeningBalance,
           debit_amount: cashDebit,
           credit_amount: cashCredit,
@@ -2245,6 +2317,34 @@ export async function PUT(request) {
         });
 
         ledgerEntries.push(cashEntry);
+      }
+
+      // 3b. Loading / Labour Payment from Cash Account (deducted from Cash Account directly)
+      if (loadingLabourAmtPUT > 0 && cashAccountPUT) {
+        const loadingCashOpening = openingForAccount(cashAccountPUT.cus_id);
+        const loadingDebit = isReturnPUT ? 0 : loadingLabourAmtPUT;
+        const loadingCredit = isReturnPUT ? loadingLabourAmtPUT : 0;
+        const loadingClosing = isReturnPUT
+          ? (loadingCashOpening + loadingLabourAmtPUT)
+          : (loadingCashOpening - loadingLabourAmtPUT);
+
+        ledgerEntries.push(createLedgerEntry({
+          cus_id: cashAccountPUT.cus_id,
+          opening_balance: loadingCashOpening,
+          debit_amount: loadingDebit,
+          credit_amount: loadingCredit,
+          closing_balance: loadingClosing,
+          bill_no: id.toString(),
+          trnx_type: isReturnPUT ? 'CREDIT' : 'DEBIT',
+          ledger_type: isReturnPUT ? 'Purchase Return' : 'Purchase',
+          details: `${isReturnPUT ? 'Loading / Labour Refund - Purchase Return Update' : 'Loading / Labour Payment - Purchase Update'} #${id} - ${supplierName}${invoice_number ? ` (Inv: ${invoice_number})` : ''}${vehicle_no ? ` - Vehicle: ${vehicle_no}` : ''}`,
+          payments: loadingLabourAmtPUT,
+          cash_payment: loadingLabourAmtPUT,
+          bank_payment: 0,
+          updated_by: updated_by ? parseInt(updated_by) : null
+        }));
+      } else if (loadingLabourAmtPUT > 0) {
+        console.warn('⚠️ Loading/labour amount present in PUT but Cash Account not found — skipping cash deduction');
       }
 
       // 4. Bank Account Entry (if bank was paid)
