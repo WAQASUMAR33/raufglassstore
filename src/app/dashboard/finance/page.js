@@ -1032,7 +1032,10 @@ const getLedgerEntryDisplayAmounts = (entry) => {
       return { debit: entryAmount, credit: 0 };
     }
     if (type === 'transfer' || type === 'adjustment') {
-      return { debit: debitAmt, credit: creditAmt };
+      // Cash/Bank DB convention: closing = opening - debit_amount + credit_amount
+      // Money IN  (From ..., DB credit_amount > 0, balance increases) -> Debit column (GREEN)
+      // Money OUT (To ...,   DB debit_amount  > 0, balance decreases) -> Credit column (RED)
+      return { debit: creditAmt, credit: debitAmt };
     }
     const isDebitType = ['sale', 'receiving', 'order', 'purchase return', 'receipt'].includes(type);
     if (isDebitType) {

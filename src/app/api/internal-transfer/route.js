@@ -206,6 +206,13 @@ async function createTransferEntries(tx, {
     data: { cus_balance: destLedgerEntry.closing_balance },
   });
 
+  if (!useLiveBalance) {
+    await recalculateLedgerBalances(tx, sourceAccount.cus_id);
+    if (destAccount.cus_id !== sourceAccount.cus_id) {
+      await recalculateLedgerBalances(tx, destAccount.cus_id);
+    }
+  }
+
   return {
     bill_no: billNo,
     source: {
