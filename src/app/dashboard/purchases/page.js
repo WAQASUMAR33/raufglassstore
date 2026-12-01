@@ -2539,6 +2539,9 @@ function PurchasesPageContent() {
       if (response.ok) {
         const result = await response.json();
         const wasEditing = !!editingPurchase;
+        if (result?.pur_id) {
+          purchaseDetailCacheRef.current.delete(result.pur_id);
+        }
         purchaseSubmitInFlightRef.current = false;
         setIsSubmitting(false);
 
@@ -2795,15 +2798,14 @@ function PurchasesPageContent() {
 
     console.log('📊 Viewing Purchase Data (source):', { pur_id: purchaseData.pur_id, source: purchaseData === purchase ? 'list' : 'api' });
 
-    // Calculate actual net total including all charges for display
+    // Calculate actual net total: Subtotal - Discount - Carriage Charges (loading/labour excluded)
     const productTotal = (purchaseData.purchase_details || []).reduce((sum, detail) =>
       sum + parseFloat(detail.total_amount || 0), 0) || parseFloat(purchaseData.total_amount || 0);
-    const calculatedNetTotal = productTotal +
-      parseFloat(purchaseData.unloading_amount || 0) +
-      parseFloat(purchaseData.transport_amount || 0) +
-      parseFloat(purchaseData.labour_amount || 0) +
-      parseFloat(purchaseData.fare_amount || 0) -
-      parseFloat(purchaseData.discount || 0);
+    const calculatedNetTotal = Number((
+      productTotal
+      - parseFloat(purchaseData.discount || 0)
+      - parseFloat(purchaseData.transport_amount || 0)
+    ).toFixed(2));
 
     // Use database values if available, otherwise calculate based on payment_type
     let cashPayment = parseFloat(purchaseData.cash_payment || 0);

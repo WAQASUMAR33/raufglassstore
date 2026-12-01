@@ -51,8 +51,6 @@ async function ensurePurchaseDetailMetaColumns(client) {
 async function savePurchaseDetailMeta(tx, purId, purchaseDetails) {
   if (!purId || !Array.isArray(purchaseDetails) || purchaseDetails.length === 0) return;
   try {
-    const ready = await ensurePurchaseDetailMetaColumns(tx);
-    if (!ready) return;
     const rows = await tx.purchaseDetail.findMany({
       where: { pur_id: Number(purId) },
       orderBy: { pur_detail_id: 'asc' },
@@ -1231,6 +1229,9 @@ export async function POST(request) {
       }
     }
 
+    // Ensure purchase_details size/rate columns exist BEFORE entering transaction (MySQL ALTER TABLE must run outside tx)
+    await ensurePurchaseDetailMetaColumns(prisma);
+
     // Create purchase with details and ledger entries in a transaction
     const result = await prisma.$transaction(async (tx) => {
       // Determine if this is a return (do this first so it can be used throughout)
@@ -1966,6 +1967,9 @@ export async function PUT(request) {
       cargo_account_ids
     }).forEach((cid) => affectedCusIds.add(cid));
 
+    // Ensure purchase_details size/rate columns exist BEFORE entering transaction (MySQL ALTER TABLE must run outside tx)
+    await ensurePurchaseDetailMetaColumns(prisma);
+
     let result;
     const runPutTransaction = async () =>
       prisma.$transaction(async (tx) => {
@@ -2420,10 +2424,33 @@ export async function PUT(request) {
       bankAccountIdInt ||
       (bankPaymentAmt > 0 && normalizedPaymentType === 'BANK_TRANSFER' ? credit_account_id : null);
 
+    const freshPutPurchase = await prisma.purchase.findUnique({
+      where: { pur_id: id },
+      include: {
+        purchase_details: {
+          include: {
+            product: {
+              select: {
+                pro_id: true,
+                pro_title: true,
+                pro_unit: true,
+                pro_baser_price: true,
+                pro_crate: true,
+                pro_cost_price: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    const freshPutWithMeta = freshPutPurchase
+      ? await attachPurchaseDetailMeta(prisma, freshPutPurchase)
+      : null;
+
     return NextResponse.json({
       ...result.purchase,
       customer,
-      purchase_details: result.purchase_details || [],
+      purchase_details: freshPutWithMeta?.purchase_details || result.purchase_details || [],
       bank_account_id: resolvedBankId,
       cash_payment: cashPaymentAmt,
       bank_payment: bankPaymentAmt,
