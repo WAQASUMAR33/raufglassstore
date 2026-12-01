@@ -109,7 +109,7 @@ import {
 
 import { getOfflineSalesQueue, saveOfflineSale, syncOfflineSalesQueue } from '@/lib/offline-sales-helper';
 import { BRAND, COMPANY } from '@/lib/brand-theme';
-import { calculateGlassDimensions, getProductFormula, parseSizeDetails } from '@/lib/glass-formula';
+import { calculateGlassDimensions, getProductFormula, parseSizeDetails, parseAddonsFromSizeString } from '@/lib/glass-formula';
 import ProductFormModal from '@/components/products/ProductFormModal';
 import CutterManagerModal from '@/components/cutters/CutterManagerModal';
 import AddonPickerModal from '@/components/addons/AddonPickerModal';
@@ -124,6 +124,7 @@ import {
   normalizeReturnForReceipt,
   resolveSaleReturnReceiptAmounts,
   buildReturnDetailsFromCart,
+  buildCartItemSizeString,
   getLinkedOriginalSaleId,
 } from './components/sale-utils';
 
@@ -3400,29 +3401,59 @@ function SalesPageContent() {
           formSelectedCustomer?.cus_balance ??
           selectedSaleForReturnMain?.customer?.cus_balance ?? 0
         );
+        const linkedOrigSaleId = selectedSaleForReturnMain?.sale_id
+          ?? (editingSale?.actual_sale_id || (typeof editingSale?.sale_id === 'number' ? editingSale.sale_id : null));
+        const selectedBankForReturn = bankAccounts.find(
+          (b) => String(b.cus_id) === String(paymentData.bankAccountId)
+        );
+        const optimisticReturnSaleDetails = getCartItemsInAddOrder().map((item, idx) => {
+          const sNo = item.serial_no || (idx + 1);
+          return {
+            sale_detail_id: idx + 1,
+            serial_no: sNo,
+            vehicle_no: String(sNo),
+            pro_id: item.pro_id,
+            product: { pro_title: item.pro_title || item.product_name || 'Unknown Product' },
+            size: buildCartItemSizeString(item, idx),
+            width_in: item.width_in ?? '',
+            height_in: item.height_in ?? '',
+            calc_width: item.calc_width ?? '',
+            calc_height: item.calc_height ?? '',
+            pieces: item.pieces || 1,
+            comments: item.comments || '',
+            selected_addons: item.selected_addons || [],
+            qnty: item.quantity,
+            unit_rate: item.effective_rate ?? item.rate,
+            total_amount: item.amount,
+          };
+        });
 
         setCurrentBillData({
-          ...(selectedSaleForReturnMain || {}),
-          return_id: null,
-          sale_id: selectedSaleForReturnMain?.sale_id ?? null,
+          return_id: isEditingReturn ? editReturnId : null,
+          sale_id: isEditingReturn ? `SR-${editReturnId}` : null,
+          actual_sale_id: linkedOrigSaleId,
+          cus_id: returnCustomerId,
           customer: formSelectedCustomer || selectedSaleForReturnMain?.customer || {},
-          sale_details: getCartItemsInAddOrder().map((item, idx) => ({
-            sale_detail_id: idx,
-            product: { pro_title: item.pro_title || item.product_name || 'Unknown Product' },
-            qnty: item.quantity,
-            unit_rate: item.rate,
-            total_amount: item.amount,
-          })),
-          total_amount: calculateTotalAmount(),
-          labour_charges: paymentData.labour || 0,
-          shipping_amount: paymentData.deliveryCharges || 0,
-          discount: paymentData.discount || 0,
-          payment: totalRefund,
-          cash_refund: cashReturn,
-          bank_refund: bankReturn,
-          cash_payment: cashReturn,
-          bank_payment: bankReturn,
-          notes: paymentData.notes,
+          sale_details: optimisticReturnSaleDetails,
+          total_amount: Number(totalAmount.toFixed(0)),
+          labour_charges: Number(labourCharges.toFixed(0)),
+          shipping_amount: Number(deliveryCharges.toFixed(0)),
+          discount: Number(discount.toFixed(0)),
+          fitting_charges: 0,
+          fitter_amount: 0,
+          hardware_amount: 0,
+          cutter_amount: 0,
+          payment: Number(totalRefund.toFixed(0)),
+          cash_refund: Number(cashReturn.toFixed(0)),
+          bank_refund: Number(bankReturn.toFixed(0)),
+          cash_return: Number(cashReturn.toFixed(0)),
+          bank_return: Number(bankReturn.toFixed(0)),
+          cash_payment: Number(cashReturn.toFixed(0)),
+          bank_payment: Number(bankReturn.toFixed(0)),
+          bank_title: selectedBankForReturn?.cus_name || '',
+          dc_no: paymentData.dcNo || null,
+          reference: paymentData.notes || '',
+          notes: paymentData.notes || '',
           bill_type: 'SALE_RETURN',
           is_return: true,
           created_at: new Date().toISOString(),
@@ -3446,12 +3477,18 @@ function SalesPageContent() {
             ...prev,
             ...saleReturnData,
             return_id: saleReturnData.return_id,
+            sale_id: `SR-${saleReturnData.return_id}`,
+            actual_sale_id: saleReturnData.sale_id ?? prev?.actual_sale_id ?? linkedOrigSaleId,
+            sale_details: prev?.sale_details || optimisticReturnSaleDetails,
             customer: formSelectedCustomer || saleReturnData.customer || selectedSaleForReturnMain?.customer || prev?.customer || {},
-            payment: totalRefund,
-            cash_refund: cashReturn,
-            bank_refund: bankReturn,
-            cash_payment: cashReturn,
-            bank_payment: bankReturn,
+            payment: Number(totalRefund.toFixed(0)),
+            cash_refund: Number(cashReturn.toFixed(0)),
+            bank_refund: Number(bankReturn.toFixed(0)),
+            cash_return: Number(cashReturn.toFixed(0)),
+            bank_return: Number(bankReturn.toFixed(0)),
+            cash_payment: Number(cashReturn.toFixed(0)),
+            bank_payment: Number(bankReturn.toFixed(0)),
+            bill_type: 'SALE_RETURN',
             is_return: true,
             previous_balance: parseFloat(
               saleReturnData.previous_balance ??
@@ -3474,7 +3511,18 @@ function SalesPageContent() {
                 const fullReturn = await detailRes.json();
                 setCurrentBillData((prev) =>
                   prev?.return_id === fullReturn.return_id
-                    ? normalizeReturnForReceipt({ ...prev, ...fullReturn, is_return: true })
+                    ? normalizeReturnForReceipt({
+                        ...prev,
+                        ...fullReturn,
+                        sale_id: `SR-${fullReturn.return_id}`,
+                        actual_sale_id: fullReturn.sale_id ?? prev?.actual_sale_id ?? linkedOrigSaleId,
+                        cash_refund: prev?.cash_refund ?? cashReturn,
+                        bank_refund: prev?.bank_refund ?? bankReturn,
+                        cash_payment: prev?.cash_payment ?? cashReturn,
+                        bank_payment: prev?.bank_payment ?? bankReturn,
+                        bill_type: 'SALE_RETURN',
+                        is_return: true,
+                      })
                     : prev
                 );
               }
@@ -6160,43 +6208,95 @@ function SalesPageContent() {
 
       setPaymentData((prev) => ({
         ...prev,
-        advancePayment: advanceValue,
+        cash: '',
+        bank: '',
+        totalCashReceived: 0,
+        advancePayment: 0,
         discount: 0,
         labour: labourValue > 0 ? labourValue : '',
         deliveryCharges: deliveryValue > 0 ? deliveryValue : '',
+        fittingCharges: '',
+        hardware: '',
+        cutterAmount: '',
+        dcNo: fullSale.dc_no || '',
         notes: `Return from Sale #${fullSale.sale_id}. Original Amount: ${fullSale.total_amount}`,
         isLoadedOrder: false,
       }));
 
-      // Update product table with sale items
+      // Update product table with full sale item details (entered size, calc size, pcs, comments, addons, rates)
       if (fullSale.sale_details && Array.isArray(fullSale.sale_details)) {
         const remBucket = new Map(remainingByPro);
-        const products = getSaleDetailsForCart(fullSale.sale_details)
-          .map((detail) => {
-            let qty = parseFloat(detail.qnty) || 0;
+        const mappedProducts = getSaleDetailsForCart(fullSale.sale_details)
+          .map((detail, index) => {
+            const origQty = parseFloat(detail.qnty) || 0;
+            let qty = origQty;
             if (remBucket.size > 0) {
               const rem = remBucket.get(detail.pro_id) ?? 0;
               const use = Math.min(qty, rem);
               remBucket.set(detail.pro_id, Math.max(0, rem - use));
               qty = use;
             }
-            const rate = parseFloat(detail.unit_rate) || 0;
+            const prod = detail.product || products.find((p) => p.pro_id === detail.pro_id);
+            const parsed = parseSizeDetails(detail.size, prod, formulas);
+            const parsedAddons = parseAddonsFromSizeString(detail.size, allAddons);
+            const addonsRate = parsedAddons.reduce(
+              (s, a) => s + (parseFloat(a.sale_price ?? a.addon?.sale_price ?? 0) || 0),
+              0
+            );
+            const unitRate = parseFloat(detail.unit_rate) || 0;
+            const glassRate = addonsRate > 0 && unitRate >= addonsRate
+              ? Number((unitRate - addonsRate).toFixed(2))
+              : unitRate;
+            const glassAmount = Number((qty * glassRate).toFixed(2));
+            const addonsAmount = Number((qty * addonsRate).toFixed(2));
+            const netAmount = qty === origQty && parseFloat(detail.total_amount) > 0
+              ? parseFloat(detail.total_amount)
+              : Number((qty * unitRate).toFixed(2));
+            const sNo =
+              detail.serial_no ||
+              detail.vehicle_no ||
+              (detail.size ? detail.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) ||
+              (index + 1);
+            const isGeneral =
+              prod?.pro_id === 3 ||
+              prod?.pro_title === 'General Product' ||
+              /^(?:General:\s*|\[General:\s*)/i.test(String(detail.size || '').trim());
+            const genMatch = String(detail.size || '').trim().match(/^(?:General:\s*|\[General:\s*)([^\]\n]+)\]?/i);
+            let title = prod?.pro_title || prod?.pro_name || detail.pro_title || 'Unknown Product';
+            if (isGeneral && genMatch) {
+              title = genMatch[1].split(' - ')[0].trim() || title;
+            }
+            const detailStoreId = detail.store_id || fullSale.store_id;
             return {
-              id: Date.now() + Math.random(),
+              id: detail.sale_detail_id ? `ret_${detail.sale_detail_id}_${Date.now()}` : (Date.now() + index + Math.random()),
+              serial_no: sNo,
               pro_id: detail.pro_id,
-              pro_title: detail.product?.pro_title || detail.product?.pro_name || 'Unknown Product',
-              storeid: detail.store_id || fullSale.store_id,
-              store_name: stores.find(s => s.storeid === (detail.store_id || fullSale.store_id))?.store_name || 'Store',
+              pro_title: title,
+              is_general: isGeneral,
+              product: prod,
+              storeid: detailStoreId,
+              store_name: stores.find((s) => s.storeid === detailStoreId)?.store_name || 'Store',
               quantity: qty,
-              rate,
-              amount: qty * rate || parseFloat(detail.total_amount) || 0,
-              cost_price: getProductCostPrice(detail.product),
-              stock: detail.product?.pro_stock_qnty || 0,
+              unit: detail.unit || 'PCS',
+              rate: glassRate,
+              glass_rate: glassRate,
+              effective_rate: unitRate,
+              crate: glassRate,
+              addons_rate: addonsRate,
+              glass_amount: glassAmount,
+              addons_amount: addonsAmount,
+              amount: netAmount,
+              selected_addons: parsedAddons,
+              ...parsed,
+              size: detail.size || '',
+              formula: getProductFormula(prod, products, formulas),
+              cost_price: getProductCostPrice(prod),
+              stock: prod?.pro_stock_qnty || 0,
             };
           })
           .filter((row) => row.quantity > 0);
-        setProductTableData(products);
-        console.log('📦 Products loaded:', products);
+        setProductTableData(mappedProducts);
+        console.log('📦 Products loaded for return:', mappedProducts);
       }
 
       // Set Customer
@@ -6534,24 +6634,48 @@ function SalesPageContent() {
         setProductTableData(returnDetails.map((detail, index) => {
           const detailStoreId = detail.store_id || finalStoreId;
           const matchingStore = stores.find(s => s.storeid === detailStoreId);
+          const prod = detail.product || products.find((p) => p.pro_id === detail.pro_id);
+          const parsed = parseSizeDetails(detail.size, prod, formulas);
+          const parsedAddons = parseAddonsFromSizeString(detail.size, allAddons);
+          const addonsRate = parsedAddons.reduce(
+            (s, a) => s + (parseFloat(a.sale_price ?? a.addon?.sale_price ?? 0) || 0),
+            0
+          );
           const qnty = parseFloat(detail.qnty || detail.return_quantity || 0);
-          const rate = parseFloat(detail.unit_rate || 0);
-          const amt = parseFloat(detail.total_amount || detail.return_amount || (qnty * rate) || 0);
+          const unitRate = parseFloat(detail.unit_rate || 0);
+          const glassRate = addonsRate > 0 && unitRate >= addonsRate
+            ? Number((unitRate - addonsRate).toFixed(2))
+            : unitRate;
+          const amt = parseFloat(detail.total_amount || detail.return_amount || (qnty * unitRate) || 0);
+          const sNo =
+            detail.serial_no ||
+            detail.vehicle_no ||
+            (detail.size ? detail.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) ||
+            (index + 1);
           return {
             id: detail.return_detail_id || detail.sale_detail_id || (Date.now() + index),
+            serial_no: sNo,
             pro_id: detail.pro_id,
-            pro_title: detail.product?.pro_title || detail.pro_title || `Product #${detail.pro_id}`,
+            pro_title: prod?.pro_title || detail.pro_title || `Product #${detail.pro_id}`,
+            product: prod,
             storeid: detailStoreId || '',
             store_name: matchingStore?.store_name || detail.store?.store_name || '',
             quantity: qnty,
-            rate: rate,
+            rate: glassRate,
+            glass_rate: glassRate,
+            effective_rate: unitRate,
+            addons_rate: addonsRate,
+            glass_amount: Number((qnty * glassRate).toFixed(2)),
+            addons_amount: Number((qnty * addonsRate).toFixed(2)),
             amount: amt,
-            stock: 0,
+            selected_addons: parsedAddons,
+            stock: prod?.pro_stock_qnty || 0,
             unit: detail.unit || 'PCS',
-            crate: rate,
-            ...parseSizeDetails(detail.size),
+            crate: glassRate,
+            ...parsed,
             size: detail.size || '',
-            cost_price: getProductCostPrice(detail.product)
+            formula: getProductFormula(prod, products, formulas),
+            cost_price: getProductCostPrice(prod)
           };
         }));
 
@@ -9833,6 +9957,77 @@ function SalesPageContent() {
                       </Box>
                     </Box>
                   )}
+
+                  {/* RETURN BALANCE SUMMARY - Show for Sale Return */}
+                  {billType === 'SALE_RETURN' && (() => {
+                    const returnGrandTotal = calculateGrandTotal();
+                    const totalRefundVal = (parseFloat(paymentData.cash || 0) || 0) + (parseFloat(paymentData.bank || 0) || 0);
+                    const returnCredit = Number((returnGrandTotal - totalRefundVal).toFixed(0));
+                    const prevCusBal = parseFloat(formSelectedCustomer?.cus_balance || 0) || 0;
+                    const newCusBal = Number((prevCusBal + returnCredit).toFixed(0));
+                    return (
+                      <Box sx={{
+                        mt: 2,
+                        p: 2,
+                        bgcolor: '#15803d',
+                        borderRadius: 1,
+                        display: 'flex',
+                        gap: 2,
+                        width: '100%',
+                        alignItems: 'center'
+                      }}>
+                        <Box sx={{ flex: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 'bold', color: 'white', minWidth: '105px' }}>
+                            RETURN CREDIT
+                          </Typography>
+                          <TextField
+                            size="small"
+                            type="number"
+                            value={returnCredit.toFixed(0)}
+                            sx={{
+                              bgcolor: 'white',
+                              borderRadius: 1,
+                              '& .MuiInputBase-input': {
+                                fontWeight: 'bold',
+                                fontSize: '1.1rem',
+                                color: '#000000 !important',
+                                WebkitTextFillColor: '#000000 !important',
+                                padding: '8px'
+                              },
+                              flex: 1
+                            }}
+                            disabled
+                            inputProps={{ readOnly: true }}
+                          />
+                        </Box>
+
+                        <Box sx={{ flex: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 'bold', color: 'white', minWidth: '115px' }}>
+                            TOTAL BALANCE
+                          </Typography>
+                          <TextField
+                            size="small"
+                            type="number"
+                            value={newCusBal.toFixed(0)}
+                            sx={{
+                              bgcolor: 'white',
+                              borderRadius: 1,
+                              '& .MuiInputBase-input': {
+                                fontWeight: 'bold',
+                                fontSize: '1.1rem',
+                                color: '#000000 !important',
+                                WebkitTextFillColor: '#000000 !important',
+                                padding: '8px'
+                              },
+                              flex: 1
+                            }}
+                            disabled
+                            inputProps={{ readOnly: true }}
+                          />
+                        </Box>
+                      </Box>
+                    );
+                  })()}
 
                   {/* BALANCE - Hidden for Sale Return */}
                   {billType !== 'SALE_RETURN' && (

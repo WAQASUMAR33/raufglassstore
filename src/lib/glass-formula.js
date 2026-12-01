@@ -186,6 +186,47 @@ export function getProductFormula(product, productsList = [], formulasList = [])
 }
 
 /**
+ * Parses [Ad-Ons: Name @ Rate, ...] tokens from a stored size string.
+ */
+export function parseAddonsFromSizeString(sizeStr, availableAddons = []) {
+  if (!sizeStr || typeof sizeStr !== 'string') return [];
+  const addonMatch = sizeStr.match(/[\[\(](?:Ad-?Ons?|Addons?):\s*([^\]\)]+)[\]\)]/i);
+  if (!addonMatch) return [];
+
+  const rawTokens = addonMatch[1].split(',').map((s) => s.trim()).filter(Boolean);
+  return rawTokens
+    .map((token, idx) => {
+      const rateMatch = token.match(/^(.*?)(?:\s*[@:]\s*|\s*\((?:Rs\.?\s*|Rate:\s*)?)([0-9.]+)\)?$/i);
+      const rawName = rateMatch ? rateMatch[1].trim() : token.replace(/\s*\(.*?\)/, '').trim();
+      const parsedRate = rateMatch ? (parseFloat(rateMatch[2]) || 0) : null;
+
+      const catalogMatch = (availableAddons || []).find(
+        (cat) =>
+          cat?.name?.toLowerCase() === rawName.toLowerCase() ||
+          cat?.short_code?.toLowerCase() === rawName.toLowerCase()
+      );
+
+      if (catalogMatch) {
+        const finalPrice = parsedRate !== null ? parsedRate : parseFloat(catalogMatch.sale_price || 0);
+        return {
+          ...catalogMatch,
+          id: catalogMatch.id || catalogMatch.addon_id,
+          addon_id: catalogMatch.addon_id || catalogMatch.id,
+          name: catalogMatch.name || rawName,
+          sale_price: finalPrice,
+        };
+      }
+
+      return {
+        id: `parsed_addon_${idx}_${rawName}`,
+        name: rawName,
+        sale_price: parsedRate || 0,
+      };
+    })
+    .filter((a) => a.name);
+}
+
+/**
  * Parses size string from DB (e.g. '15"×14" (Avail: 15"×15") [1 pcs] - particular comments')
  * into individual dimensions: width_in, height_in, calc_width, calc_height, pieces, comments.
  */
@@ -195,7 +236,11 @@ export function parseSizeDetails(sizeStr, product = null, formulasList = []) {
   }
 
   let comments = '';
-  let mainPart = sizeStr.trim();
+  // Strip metadata tags [S#: ...] and [Ad-Ons: ...] before parsing dimensions and comments
+  let mainPart = sizeStr
+    .replace(/\[(?:S#|Sr#?):\s*[^\]]+\]/gi, '')
+    .replace(/[\[\(](?:Ad-?Ons?|Addons?):\s*[^\]\)]+[\]\)]/gi, '')
+    .trim();
 
   // Extract comments after ' - '
   if (mainPart.includes(' - ')) {
@@ -216,7 +261,7 @@ export function parseSizeDetails(sizeStr, product = null, formulasList = []) {
   // Format: (Avail: 15"×15") or (Avail: 15"x15") or (Avail: 15×15)
   let calc_width = '';
   let calc_height = '';
-  const availMatch = mainPart.match(/\(Avail:\s*([0-9.]+)\s*["']?\s*[x×]\s*([0-9.]+)\s*["']?\)/i);
+  const availMatch = mainPart.match(/\(Avail:\s*([0-9.]+)\s*["']?\s*[x×*X]\s*([0-9.]+)\s*["']?\)/i);
   if (availMatch) {
     calc_width = parseFloat(availMatch[1]) || '';
     calc_height = parseFloat(availMatch[2]) || '';
@@ -227,7 +272,7 @@ export function parseSizeDetails(sizeStr, product = null, formulasList = []) {
   // Format: 15"×14" or 15"x14" or 15x14
   let width_in = '';
   let height_in = '';
-  const enteredMatch = mainPart.match(/([0-9.]+)\s*["']?\s*[x×]\s*([0-9.]+)/i);
+  const enteredMatch = mainPart.match(/([0-9.]+)\s*["']?\s*[x×*X]\s*([0-9.]+)/i);
   if (enteredMatch) {
     width_in = parseFloat(enteredMatch[1]) || '';
     height_in = parseFloat(enteredMatch[2]) || '';
@@ -247,9 +292,9 @@ export function parseSizeDetails(sizeStr, product = null, formulasList = []) {
     calc_height = calculated.calc_height;
   }
 
-  // If sizeStr didn't contain dimensions at all (e.g. General product), keep it as comments if comments is empty
+  // If sizeStr didn't contain dimensions at all (e.g. General product), keep clean text as comments if comments is empty
   if (width_in === '' && height_in === '' && calc_width === '' && calc_height === '' && !comments) {
-    comments = sizeStr;
+    comments = mainPart.replace(/^(?:General:\s*|\[General:\s*)/i, '').replace(/\]$/, '').trim();
   }
 
   return {

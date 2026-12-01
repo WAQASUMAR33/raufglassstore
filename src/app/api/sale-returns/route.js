@@ -8,6 +8,85 @@ import { rejectIfDayClosed } from '@/lib/day-end-guard';
 
 export const dynamic = 'force-dynamic';
 
+let saleReturnDetailSizeChecked = false;
+async function ensureSaleReturnDetailSizeColumn(client) {
+  if (saleReturnDetailSizeChecked) return true;
+  const db = client || prisma;
+  try {
+    const cols = await db.$queryRawUnsafe('SHOW COLUMNS FROM sale_return_details');
+    const existing = new Set((cols || []).map((c) => String(c.Field || '').toLowerCase()));
+    if (!existing.has('size')) {
+      try {
+        await db.$executeRawUnsafe('ALTER TABLE sale_return_details ADD COLUMN size VARCHAR(512) NULL');
+      } catch (_) {
+        // Ignore if added concurrently
+      }
+    }
+    saleReturnDetailSizeChecked = true;
+    return true;
+  } catch (err) {
+    console.warn('Could not ensure sale_return_details.size column:', err?.message);
+    return false;
+  }
+}
+
+async function saveSaleReturnDetailSizes(tx, returnId, details) {
+  if (!returnId || !Array.isArray(details) || details.length === 0) return;
+  try {
+    const rows = await tx.saleReturnDetail.findMany({
+      where: { return_id: Number(returnId) },
+      orderBy: { return_detail_id: 'asc' },
+      select: { return_detail_id: true },
+    });
+    for (let i = 0; i < Math.min(rows.length, details.length); i++) {
+      const rawSize = details[i]?.size;
+      const sizeVal = rawSize !== undefined && rawSize !== null && String(rawSize).trim() !== ''
+        ? String(rawSize).trim().slice(0, 512)
+        : null;
+      await tx.$executeRawUnsafe(
+        'UPDATE sale_return_details SET size = ? WHERE return_detail_id = ?',
+        sizeVal,
+        rows[i].return_detail_id
+      );
+    }
+  } catch (err) {
+    console.warn('Could not save sale_return_details sizes:', err?.message);
+  }
+}
+
+async function attachSaleReturnDetailSizes(client, saleReturnOrList) {
+  if (!saleReturnOrList) return saleReturnOrList;
+  const isArray = Array.isArray(saleReturnOrList);
+  const list = isArray ? saleReturnOrList : [saleReturnOrList];
+  const returnIds = [...new Set(list.map((r) => Number(r?.return_id)).filter((n) => Number.isFinite(n) && n > 0))];
+  if (returnIds.length === 0) return saleReturnOrList;
+
+  try {
+    const ready = await ensureSaleReturnDetailSizeColumn(client);
+    if (!ready) return saleReturnOrList;
+    const placeholders = returnIds.map(() => '?').join(',');
+    const rows = await (client || prisma).$queryRawUnsafe(
+      `SELECT return_detail_id, size FROM sale_return_details WHERE return_id IN (${placeholders})`,
+      ...returnIds
+    );
+    const sizeByDetailId = new Map((rows || []).map((r) => [Number(r.return_detail_id), r.size || '']));
+    const mapped = list.map((sr) => {
+      if (!sr || !Array.isArray(sr.return_details)) return sr;
+      return {
+        ...sr,
+        return_details: sr.return_details.map((d) => ({
+          ...d,
+          size: sizeByDetailId.get(Number(d.return_detail_id)) ?? d.size ?? '',
+        })),
+      };
+    });
+    return isArray ? mapped : mapped[0];
+  } catch (err) {
+    console.warn('Could not attach sale_return_details sizes:', err?.message);
+    return saleReturnOrList;
+  }
+}
+
 function saleReturnBillNo(returnId) {
   return `SR-${returnId}`;
 }
@@ -566,10 +645,11 @@ export async function GET(request) {
 
       const prevBal = ledgerEntry
         ? parseFloat(ledgerEntry.opening_balance)
-        : (parseFloat(saleReturn.customer?.cus_balance || 0) + netCredit);
+        : (parseFloat(saleReturn.customer?.cus_balance || 0) - netCredit);
 
+      const saleReturnWithSizes = await attachSaleReturnDetailSizes(prisma, saleReturn);
       const enhancedSaleReturn = {
-        ...saleReturn,
+        ...saleReturnWithSizes,
         previous_balance: prevBal,
         previous_customer_balance: prevBal
       };
@@ -701,7 +781,7 @@ export async function GET(request) {
 
         const prevBal = ledgerMap.has(key)
           ? ledgerMap.get(key)
-          : (parseFloat(sr.customer?.cus_balance || 0) + netCredit);
+          : (parseFloat(sr.customer?.cus_balance || 0) - netCredit);
 
         return {
           ...sr,
@@ -710,7 +790,8 @@ export async function GET(request) {
         };
       });
 
-      return NextResponse.json(enhancedSaleReturns);
+      const enhancedWithSizes = await attachSaleReturnDetailSizes(prisma, enhancedSaleReturns);
+      return NextResponse.json(enhancedWithSizes);
     }
   } catch (error) {
     console.error('Error fetching sale returns:', error);
@@ -798,6 +879,9 @@ export async function POST(request) {
     });
 
     const validatedUpdatedBy = await resolveUpdatedByUserId(request, updated_by, prisma);
+
+    // Ensure sale_return_details.size column exists BEFORE transaction (MySQL ALTER TABLE must run outside tx)
+    await ensureSaleReturnDetailSizeColumn(prisma);
 
     // Use transaction to ensure data consistency
     const result = await prisma.$transaction(async (tx) => {
@@ -887,6 +971,9 @@ export async function POST(request) {
       });
 
       await Promise.all(returnDetailPromises);
+      await saveSaleReturnDetailSizes(tx, saleReturn.return_id, activeReturnDetails);
+
+      const openingCustomerBalance = parseFloat(customer.cus_balance || 0);
 
       // Skip financial transactions for quotation returns
       let affectedCusIds = [];
@@ -1108,7 +1195,11 @@ export async function POST(request) {
         });
       } // End of if (!isQuotationReturn)
 
-      return { saleReturn, affectedCusIds: isQuotationReturn ? [] : affectedCusIds };
+      return {
+        saleReturn,
+        openingCustomerBalance,
+        affectedCusIds: isQuotationReturn ? [] : affectedCusIds
+      };
     }, {
       timeout: 60000,
       maxWait: 60000
@@ -1122,7 +1213,13 @@ export async function POST(request) {
       });
     }
 
-    return NextResponse.json(result.saleReturn, { status: 201 });
+    return NextResponse.json({
+      ...result.saleReturn,
+      cash_return: cashRefund,
+      bank_return: bankRefund,
+      previous_balance: result.openingCustomerBalance,
+      previous_customer_balance: result.openingCustomerBalance,
+    }, { status: 201 });
   } catch (error) {
     console.error('Error creating sale return:', error);
     const status = saleReturnHttpStatus(error);
@@ -1208,6 +1305,9 @@ export async function PUT(request) {
     }
 
     const validatedUpdatedBy = await resolveUpdatedByUserId(request, updated_by, prisma);
+
+    // Ensure sale_return_details.size column exists BEFORE transaction
+    await ensureSaleReturnDetailSizeColumn(prisma);
 
     const result = await prisma.$transaction(async (tx) => {
       // 1. Fetch existing return
@@ -1342,8 +1442,14 @@ export async function PUT(request) {
         }
       }
 
+      await saveSaleReturnDetailSizes(tx, targetReturnId, activeReturnDetailsPut);
+
       const customer = await validateReturnCustomer(tx, cus_id, transport_details);
-      const cusBal = parseFloat(customer.cus_balance || 0);
+      const openingCustomerBalancePut = await resolveOpeningBalance(
+        tx,
+        cus_id,
+        existingReturn.created_at || new Date()
+      );
 
       let runningCustomerBal = await createCustomerSaleReturnBillEntries(tx, {
         cus_id,
@@ -1352,7 +1458,7 @@ export async function PUT(request) {
         shippingAmount,
         labourChargesAmount,
         discountAmount,
-        openingBalance: cusBal,
+        openingBalance: openingCustomerBalancePut,
         validatedUpdatedBy,
       });
 
@@ -1508,7 +1614,11 @@ export async function PUT(request) {
         entryTimestamp: updatedReturn.updated_at || updatedReturn.created_at,
       });
 
-      return { saleReturn: updatedReturn, affectedCusIds: Array.from(affectedCusIds) };
+      return {
+        saleReturn: updatedReturn,
+        openingCustomerBalance: openingCustomerBalancePut,
+        affectedCusIds: Array.from(affectedCusIds)
+      };
     }, {
       timeout: 60000,
       maxWait: 60000
@@ -1521,7 +1631,13 @@ export async function PUT(request) {
       });
     }
 
-    return NextResponse.json(result.saleReturn, { status: 200 });
+    return NextResponse.json({
+      ...result.saleReturn,
+      cash_return: cashRefund,
+      bank_return: bankRefund,
+      previous_balance: result.openingCustomerBalance,
+      previous_customer_balance: result.openingCustomerBalance,
+    }, { status: 200 });
   } catch (error) {
     console.error('Error updating sale return:', error);
     const status = saleReturnHttpStatus(error);

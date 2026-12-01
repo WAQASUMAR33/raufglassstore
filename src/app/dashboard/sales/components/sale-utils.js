@@ -520,20 +520,34 @@ export function normalizeReturnForReceipt(record) {
     record.is_return || record.bill_type === 'SALE_RETURN' || record.return_id != null;
   if (!isReturn) return record;
   const returnDetails = record.return_details || [];
-  const sale_details = record.sale_details?.length
-    ? record.sale_details
-    : returnDetails.map((d, idx) => ({
-        sale_detail_id: d.return_detail_id ?? idx,
-        qnty: d.qnty ?? d.return_quantity,
-        unit_rate: d.unit_rate,
-        total_amount: d.total_amount ?? d.return_amount,
-        product: d.product,
-        size: d.size,
-      }));
+  const existingSaleDetails = Array.isArray(record.sale_details) ? record.sale_details : [];
+  const sale_details = returnDetails.length
+    ? returnDetails.map((d, idx) => {
+        const fallbackPrev = existingSaleDetails[idx];
+        return {
+          sale_detail_id: d.return_detail_id ?? idx,
+          pro_id: d.pro_id ?? fallbackPrev?.pro_id,
+          qnty: d.qnty ?? d.return_quantity,
+          unit_rate: d.unit_rate,
+          total_amount: d.total_amount ?? d.return_amount,
+          product: d.product || fallbackPrev?.product,
+          size: d.size || fallbackPrev?.size || '',
+          serial_no: d.serial_no ?? fallbackPrev?.serial_no,
+          width_in: d.width_in ?? fallbackPrev?.width_in,
+          height_in: d.height_in ?? fallbackPrev?.height_in,
+          calc_width: d.calc_width ?? fallbackPrev?.calc_width,
+          calc_height: d.calc_height ?? fallbackPrev?.calc_height,
+          pieces: d.pieces ?? fallbackPrev?.pieces,
+          comments: d.comments ?? fallbackPrev?.comments,
+          selected_addons: d.selected_addons ?? fallbackPrev?.selected_addons,
+        };
+      })
+    : existingSaleDetails;
   return {
     ...record,
     is_return: true,
     bill_type: record.bill_type || 'SALE_RETURN',
+    actual_sale_id: record.actual_sale_id ?? (typeof record.sale_id === 'number' ? record.sale_id : null),
     sale_details,
   };
 }
@@ -551,18 +565,19 @@ export function resolveSaleReturnReceiptAmounts(bill) {
   const labour = parseFloat(bill?.labour_charges ?? bill?.labour ?? 0);
   const shipping = parseFloat(bill?.shipping_amount || 0);
   const netReturn = productTotal - discount - labour - shipping;
-  const cash = parseFloat(bill?.cash_refund ?? bill?.cash_payment ?? bill?.cash_return ?? 0);
-  const bank = parseFloat(bill?.bank_refund ?? bill?.bank_payment ?? bill?.bank_return ?? 0);
+  const cash = parseFloat(bill?.cash_refund ?? bill?.cash_return ?? bill?.cash_payment ?? 0);
+  const bank = parseFloat(bill?.bank_refund ?? bill?.bank_return ?? bill?.bank_payment ?? 0);
   const cashBankRefund = cash + bank;
   const totalRefund = parseFloat(bill?.payment ?? 0) || cashBankRefund;
-  const accountAdjustment = Math.max(0, netReturn - cashBankRefund);
+  const accountAdjustment = Math.max(0, netReturn - totalRefund);
   const prevBal = parseFloat(
     bill?.previous_balance ??
       bill?.previous_customer_balance ??
       bill?.customer?.cus_balance ??
       0
   );
-  const newBal = prevBal - netReturn + totalRefund;
+  // Ledger rule: Sale Return CREDITS customer (+netReturn), Refund DEBITS customer (-totalRefund)
+  const newBal = prevBal + netReturn - totalRefund;
   return {
     productTotal,
     discount,
@@ -607,17 +622,66 @@ export function getLinkedOriginalSaleId(bill) {
   return Number.isFinite(id) && id > 0 ? id : null;
 }
 
-/** Cart rows → API return_details (skips zero qty). */
+/** Build standardized size string for a cart line item (entered, calc/avail, pcs, addons, comments, S#). */
+export function buildCartItemSizeString(item, idx = 0) {
+  const sNo = item.serial_no || (idx + 1);
+  let baseSize = '';
+
+  if (item.is_general) {
+    baseSize = `General: ${item.pro_title || 'General Item'}`;
+    if (item.comments) baseSize += ` - ${item.comments}`;
+  } else if (item.size && String(item.size).trim()) {
+    baseSize = String(item.size).trim();
+  } else {
+    const w = item.width_in;
+    const h = item.height_in;
+    const cW = item.calc_width;
+    const cH = item.calc_height;
+    const pcs = item.pieces || 1;
+    const parts = [];
+    if (w && h) parts.push(`${w}"×${h}"`);
+    if (cW && cH) parts.push(`(Avail: ${cW}"×${cH}")`);
+    if (w || h || cW || cH || pcs > 1) parts.push(`[${pcs} pcs]`);
+    baseSize = parts.join(' ');
+    if (item.comments) {
+      baseSize = baseSize ? `${baseSize} - ${item.comments}` : item.comments;
+    }
+  }
+
+  const addonItems = (item.selected_addons || [])
+    .map((a) => {
+      const name = a.name || a.addon?.name;
+      const rate = parseFloat(a.sale_price !== undefined ? a.sale_price : (a.addon?.sale_price || a.rate || 0)) || 0;
+      return rate > 0 ? `${name} @ ${rate}` : name;
+    })
+    .filter(Boolean);
+
+  if (addonItems.length > 0 && !baseSize.match(/\[(?:Ad-?Ons?|Addons?):/i)) {
+    const addonsSummary = `[Ad-Ons: ${addonItems.join(', ')}]`;
+    const commentMatch = baseSize.match(/\s+-\s+(.+)$/);
+    if (commentMatch) {
+      baseSize = baseSize.replace(/\s+-\s+(.+)$/, ` ${addonsSummary} - ${commentMatch[1]}`);
+    } else {
+      baseSize = baseSize ? `${baseSize} ${addonsSummary}` : addonsSummary;
+    }
+  }
+
+  return baseSize ? (baseSize.includes('[S#:') ? baseSize : `${baseSize} [S#: ${sNo}]`) : `[S#: ${sNo}]`;
+}
+
+/** Cart rows → API return_details (skips zero qty, preserves size/dimensions/addons/comments). */
 export function buildReturnDetailsFromCart(cartItems, storeIdFallback = null) {
   return (cartItems || [])
     .filter((item) => (parseFloat(item.quantity) || 0) > 0)
-    .map((item) => ({
+    .map((item, idx) => ({
       pro_id: item.pro_id,
       store_id: item.storeid || item.store_id || storeIdFallback || null,
       qnty: parseFloat(item.quantity) || 0,
-      unit_rate: String(item.rate ?? 0),
+      unit: item.unit || 'PCS',
+      unit_rate: String(item.effective_rate ?? item.rate ?? 0),
       total_amount: String(item.amount ?? 0),
       discount: '0',
+      size: buildCartItemSizeString(item, idx),
     }));
 }
 

@@ -347,26 +347,74 @@ export default function CommercialInvoiceReceipt({
     .trim();
   if (!remarks) remarks = '-';
 
+  // Detect Sale Return
+  const isReturn = Boolean(
+    bill.is_return ||
+    bill.bill_type === 'SALE_RETURN' ||
+    (bill.return_id !== undefined && bill.return_id !== null && bill.return_id !== '')
+  );
+
   // Invoice Numbers
-  const invoiceNo = bill.sale_id || bill.order_id || bill.bill_number || bill.return_id || '—';
-  const qNo = bill.loaded_order_id || bill.order_id || '0';
+  const linkedOrigSaleId = (() => {
+    const raw = bill.actual_sale_id ?? bill.linked_sale_id ?? (isReturn ? bill.sale_id : null);
+    if (raw == null || raw === '') return null;
+    const str = String(raw).trim();
+    if (str.startsWith('SR-') || /^SR\d/i.test(str)) return null;
+    return str.replace(/^#/, '');
+  })();
+
+  const invoiceNo = isReturn
+    ? (bill.return_id != null && bill.return_id !== ''
+      ? `SR-${bill.return_id}`
+      : (String(bill.sale_id || '').startsWith('SR-') ? bill.sale_id : 'SR-NEW'))
+    : (bill.sale_id || bill.order_id || bill.bill_number || bill.return_id || '—');
+  const qNo = isReturn
+    ? (linkedOrigSaleId ? `#${linkedOrigSaleId}` : '-')
+    : (bill.loaded_order_id || bill.order_id || '0');
 
   // Financial values
   const discount = parseFloat(bill.discount || 0);
-  const carriage = parseFloat(bill.loader_amount || bill.shipping_amount || bill.delivery_charges || 0);
-  const labourCharges = parseFloat(bill.labour_charges || bill.labour || 0);
-  const fittingCharges = parseFloat(bill.fitter_amount || bill.fitting_charges || 0) || (Array.isArray(bill.fitter_details) ? bill.fitter_details.reduce((s, f) => s + (parseFloat(f.amount) || 0), 0) : 0);
+  const carriage = parseFloat(
+    isReturn
+      ? (bill.shipping_amount ?? bill.delivery_charges ?? bill.loader_amount ?? 0)
+      : (bill.loader_amount || bill.shipping_amount || bill.delivery_charges || 0)
+  ) || 0;
+  const labourCharges = parseFloat(bill.labour_charges || bill.labour || 0) || 0;
+  const fittingCharges = isReturn
+    ? (parseFloat(bill.fitting_charges || bill.fitter_amount || 0) || 0)
+    : (parseFloat(bill.fitter_amount || bill.fitting_charges || 0) || (Array.isArray(bill.fitter_details) ? bill.fitter_details.reduce((s, f) => s + (parseFloat(f.amount) || 0), 0) : 0));
   const hwMatch = String(bill.reference || bill.notes || '').match(/\[Hardware:\s*(?:Rs\.\s*)?([0-9.]+)\]/i);
-  const hardwareCharges = parseFloat(bill.hardware_amount || 0) || (hwMatch ? parseFloat(hwMatch[1]) : 0);
-  const billValue = parseFloat(bill.total_amount || 0);
+  const hardwareCharges = isReturn
+    ? (parseFloat(bill.hardware_amount || 0) || 0)
+    : (parseFloat(bill.hardware_amount || 0) || (hwMatch ? parseFloat(hwMatch[1]) : 0));
 
-  const cashPayment = parseFloat(bill.cash_payment || (bill.payment && !bill.bank_payment ? bill.payment : 0) || 0);
-  const bankPayment = parseFloat(bill.bank_payment || 0);
-  const advancePayment = parseFloat(bill.advance_payment || 0);
+  // For Sale Return: bill.total_amount in DB is gross product total; net return = gross - deductions
+  const grossReturnTotal = isReturn
+    ? (totalItemsValue > 0 ? totalItemsValue : parseFloat(bill.total_amount || 0))
+    : parseFloat(bill.total_amount || 0);
+  const billValue = isReturn
+    ? Number((grossReturnTotal - discount - carriage - labourCharges - fittingCharges - cutterCharges - hardwareCharges).toFixed(2))
+    : parseFloat(bill.total_amount || 0);
+
+  const cashPayment = isReturn
+    ? (parseFloat(
+        bill.cash_refund ??
+        bill.cash_return ??
+        bill.cash_payment ??
+        (bill.payment && !bill.bank_refund && !bill.bank_return && !bill.bank_payment ? bill.payment : 0) ??
+        0
+      ) || 0)
+    : (parseFloat(bill.cash_payment || (bill.payment && !bill.bank_payment ? bill.payment : 0) || 0) || 0);
+  const bankPayment = isReturn
+    ? (parseFloat(bill.bank_refund ?? bill.bank_return ?? bill.bank_payment ?? 0) || 0)
+    : (parseFloat(bill.bank_payment || 0) || 0);
+  const advancePayment = isReturn ? 0 : (parseFloat(bill.advance_payment || 0) || 0);
   const bankTitle = bill.bank_title || '';
 
-  const totalPaid = parseFloat(bill.payment !== undefined && bill.payment !== null ? bill.payment : (cashPayment + bankPayment + advancePayment));
-  const balance = billValue - totalPaid;
+  const totalPaid = isReturn
+    ? (parseFloat(bill.payment !== undefined && bill.payment !== null ? bill.payment : (cashPayment + bankPayment)) || 0)
+    : (parseFloat(bill.payment !== undefined && bill.payment !== null ? bill.payment : (cashPayment + bankPayment + advancePayment)) || 0);
+  const balance = Number((billValue - totalPaid).toFixed(2));
   const rawPrevBal = parseFloat(
     bill.previous_balance !== undefined && bill.previous_balance !== null
       ? bill.previous_balance
@@ -380,11 +428,17 @@ export default function CommercialInvoiceReceipt({
     String(bill.customer?.cus_name || '').toLowerCase() === 'customer';
   const hasPrevBal = !isWalkin || Math.abs(rawPrevBal) > 0.009;
   const prevBal = rawPrevBal;
-  const totalBalance = prevBal - balance;
+  // Ledger convention: Sale DEBITS customer (prevBal - balance); Sale Return CREDITS customer (prevBal + balance)
+  const totalBalance = isReturn
+    ? Number((prevBal + balance).toFixed(2))
+    : Number((prevBal - balance).toFixed(2));
 
-  const invLabel = isQuotation || bill.bill_type === 'QUOTATION'
-    ? 'QUOT. NO.:'
-    : (isOrder || bill.bill_type === 'ORDER' ? 'ORDER NO.:' : 'INV. NO.:');
+  const invLabel = isReturn
+    ? 'RET. NO.:'
+    : (isQuotation || bill.bill_type === 'QUOTATION'
+      ? 'QUOT. NO.:'
+      : (isOrder || bill.bill_type === 'ORDER' ? 'ORDER NO.:' : 'INV. NO.:'));
+  const secondRefLabel = isReturn ? 'Orig. Inv.:' : 'Q. No.:';
 
   return (
     <Box
@@ -555,7 +609,7 @@ export default function CommercialInvoiceReceipt({
                     </td>
                   </tr>
                   <tr>
-                    <td style={{ fontWeight: 700, color: '#222', border: 'none', padding: '1px 0', verticalAlign: 'top' }}>Q. No.:</td>
+                    <td style={{ fontWeight: 700, color: '#222', border: 'none', padding: '1px 0', verticalAlign: 'top' }}>{secondRefLabel}</td>
                     <td style={{ fontWeight: 500, color: '#111', border: 'none', padding: '1px 0', verticalAlign: 'top' }}>{qNo}</td>
                   </tr>
                   <tr>
@@ -1121,6 +1175,14 @@ export default function CommercialInvoiceReceipt({
                     }}
                   >
                     <tbody>
+                      {/* Return Subtotal (Gross product total before deductions) */}
+                      {isReturn && (
+                        <tr>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Return Subtotal:</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 500, verticalAlign: 'middle' }}>{fmtAmt(grossReturnTotal)}</td>
+                        </tr>
+                      )}
+
                       {/* Discount */}
                       <tr>
                         <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Discount:</td>
@@ -1134,10 +1196,12 @@ export default function CommercialInvoiceReceipt({
                       </tr>
 
                       {/* Additional charges (Fitter, Labour, Cutter, Hardware) */}
-                      <tr>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Fitter Amount:</td>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(fittingCharges)}</td>
-                      </tr>
+                      {(!isReturn || fittingCharges > 0) && (
+                        <tr>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Fitter Amount:</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(fittingCharges)}</td>
+                        </tr>
+                      )}
                       <tr>
                         <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Labour:</td>
                         <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(labourCharges)}</td>
@@ -1148,26 +1212,32 @@ export default function CommercialInvoiceReceipt({
                           <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(cutterCharges)}</td>
                         </tr>
                       )}
-                      <tr>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Hardware Amount:</td>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(hardwareCharges)}</td>
-                      </tr>
+                      {(!isReturn || hardwareCharges > 0) && (
+                        <tr>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Hardware Amount:</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(hardwareCharges)}</td>
+                        </tr>
+                      )}
 
                       <tr style={{ backgroundColor: '#f8fafc' }}>
-                        <td style={{ borderBottom: '1px solid #000000', padding: '4px 6px', fontWeight: 700, fontSize: '0.72rem', verticalAlign: 'middle' }}>Bill Value:</td>
+                        <td style={{ borderBottom: '1px solid #000000', padding: '4px 6px', fontWeight: 700, fontSize: '0.72rem', verticalAlign: 'middle' }}>
+                          {isReturn ? 'Return Value:' : 'Bill Value:'}
+                        </td>
                         <td style={{ borderBottom: '1px solid #000000', padding: '4px 6px', textAlign: 'right', fontWeight: 700, fontSize: '0.72rem', verticalAlign: 'middle' }}>{fmtAmt(billValue)}</td>
                       </tr>
 
-                      {/* Payment Details */}
+                      {/* Payment / Refund Details */}
                       {bankPayment > 0 && cashPayment > 0 ? (
                         <>
                           <tr>
-                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Cash Received:</td>
+                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>
+                              {isReturn ? 'Cash Refunded:' : 'Cash Received:'}
+                            </td>
                             <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(cashPayment)}</td>
                           </tr>
                           <tr>
                             <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>
-                              Bank Payment{bankTitle ? ` (${bankTitle})` : ''}:
+                              {isReturn ? 'Bank Refunded' : 'Bank Payment'}{bankTitle ? ` (${bankTitle})` : ''}:
                             </td>
                             <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(bankPayment)}</td>
                           </tr>
@@ -1175,13 +1245,15 @@ export default function CommercialInvoiceReceipt({
                       ) : bankPayment > 0 ? (
                         <tr>
                           <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>
-                            Bank Payment{bankTitle ? ` (${bankTitle})` : ''}:
+                            {isReturn ? 'Bank Refunded' : 'Bank Payment'}{bankTitle ? ` (${bankTitle})` : ''}:
                           </td>
                           <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(bankPayment)}</td>
                         </tr>
                       ) : (
                         <tr>
-                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Cash Received:</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>
+                            {isReturn ? 'Cash Refunded:' : 'Cash Received:'}
+                          </td>
                           <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(cashPayment)}</td>
                         </tr>
                       )}
@@ -1193,8 +1265,10 @@ export default function CommercialInvoiceReceipt({
                       )}
 
                       <tr style={{ backgroundColor: '#f1f5f9' }}>
-                        <td style={{ borderBottom: hasPrevBal ? '1px solid #cbd5e1' : 'none', padding: '4px 6px', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle' }}>Balance:</td>
-                        <td style={{ borderBottom: hasPrevBal ? '1px solid #cbd5e1' : 'none', padding: '4px 6px', textAlign: 'right', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle', color: balance > 0 ? '#b91c1c' : '#15803d' }}>
+                        <td style={{ borderBottom: hasPrevBal ? '1px solid #cbd5e1' : 'none', padding: '4px 6px', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle' }}>
+                          {isReturn ? 'Return Credit:' : 'Balance:'}
+                        </td>
+                        <td style={{ borderBottom: hasPrevBal ? '1px solid #cbd5e1' : 'none', padding: '4px 6px', textAlign: 'right', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle', color: isReturn ? (balance >= 0 ? '#15803d' : '#b91c1c') : (balance > 0 ? '#b91c1c' : '#15803d') }}>
                           {fmtAmt(balance)}
                         </td>
                       </tr>
@@ -1206,7 +1280,7 @@ export default function CommercialInvoiceReceipt({
                           </tr>
                           <tr style={{ backgroundColor: '#f8fafc' }}>
                             <td style={{ padding: '4px 6px', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle' }}>Total Balance:</td>
-                            <td style={{ padding: '4px 6px', textAlign: 'right', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle', color: totalBalance !== 0 ? '#b91c1c' : '#15803d' }}>
+                            <td style={{ padding: '4px 6px', textAlign: 'right', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle', color: totalBalance < 0 ? '#b91c1c' : '#15803d' }}>
                               {fmtAmt(totalBalance)}
                             </td>
                           </tr>
