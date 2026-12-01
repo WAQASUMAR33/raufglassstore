@@ -33,11 +33,12 @@ export const PURCHASE_SHEET_PRINT_HIDE_CSS = `
     }
   }
 `;
+
 /**
- * A5 pagination: page 1 = full header + supplier block (27 lines); continuation = mini header only.
+ * A5 pagination: page 1 = full header + supplier block (24 lines); continuation = mini header only.
  */
-export const PURCHASE_FIRST_PAGE_MAX_ITEMS = 27;
-export const PURCHASE_NEXT_PAGE_MAX_ITEMS = 30;
+export const PURCHASE_FIRST_PAGE_MAX_ITEMS = 24;
+export const PURCHASE_NEXT_PAGE_MAX_ITEMS = 28;
 
 export function purchaseDetailStartIndexForPage(pageIdx, pages) {
   if (Array.isArray(pages) && pages.length > 0) {
@@ -71,31 +72,89 @@ function esc(value) {
     .replace(/"/g, '&quot;');
 }
 
+function cleanDisplayText(val) {
+  const s = String(val ?? '').trim();
+  if (!s || /^0+$/.test(s) || /^n\/?a$/i.test(s) || s === '-') return '-';
+  return s;
+}
+
+function formatShortDate(dateVal, fallbackFn) {
+  if (!dateVal) return '—';
+  try {
+    const d = new Date(dateVal);
+    if (isNaN(d.getTime())) return typeof fallbackFn === 'function' ? (fallbackFn(dateVal) || '—') : String(dateVal);
+    const day = String(d.getDate()).padStart(2, '0');
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const month = months[d.getMonth()];
+    const year = String(d.getFullYear()).slice(-2);
+    return `${day}-${month}-${year}`;
+  } catch {
+    return typeof fallbackFn === 'function' ? (fallbackFn(dateVal) || '—') : String(dateVal);
+  }
+}
+
+function formatQty(val) {
+  const n = parseFloat(val || 0);
+  if (isNaN(n)) return '0';
+  if (n % 1 === 0) return n.toString();
+  return Number(n.toFixed(2)).toString();
+}
+
 function lineTitle(detail) {
   return detail?.product?.pro_title || detail?.pro_title || 'N/A';
 }
 
+function lineSubText(detail) {
+  const parts = [];
+  const w = detail?.width;
+  const h = detail?.height;
+  const pcs = detail?.pcs;
+  if (w && h) {
+    parts.push(`${w}" × ${h}"${pcs ? ` (${pcs} pcs)` : ''}`);
+  }
+  if (detail?.comments && String(detail.comments).trim()) {
+    parts.push(String(detail.comments).trim());
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Base rate for row display so Qty × Rate = Amount always reconciles cleanly.
+ * Uses base_rate / original_crate if present, otherwise derives exact base rate from total_amount / qnty.
+ */
 function lineRate(detail) {
-  return detail?.crate ?? detail?.unit_rate ?? detail?.rate ?? 0;
+  const explicitBase = parseFloat(detail?.base_rate ?? detail?.original_crate ?? 0);
+  if (explicitBase > 0) return explicitBase;
+  const qty = parseFloat(detail?.qnty || 0);
+  const amt = parseFloat(detail?.total_amount ?? detail?.amount ?? 0);
+  if (qty > 0 && amt > 0) return Number((amt / qty).toFixed(2));
+  return parseFloat(detail?.crate ?? detail?.unit_rate ?? detail?.rate ?? 0);
 }
 
 function lineAmount(detail) {
-  return detail?.total_amount ?? detail?.amount ?? 0;
+  return parseFloat(detail?.total_amount ?? detail?.amount ?? 0);
 }
 
 function sumDetails(details, pick) {
-  return (details || []).reduce((s, d) => s + parseFloat(pick(d) || 0), 0);
+  return Number((details || []).reduce((s, d) => s + parseFloat(pick(d) || 0), 0).toFixed(2));
 }
 
-/** Layout only — @page (A5, 0.5cm 1cm) is injected by purchase print handlers. */
+function isPurchaseReturnBill(bill) {
+  return String(bill?.bill_type || '').toUpperCase().includes('RETURN');
+}
+
+/** Clean Zain Traders Commercial Invoice aesthetic — matches Sales & Quotations receipts. */
 export const PURCHASE_A4_PRINT_CSS = `
   .purchase-a4-root {
-    font-family: Arial, Helvetica, sans-serif;
-    color: #1e293b;
-    font-size: 10.5px;
-    line-height: 1.35;
+    font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    color: #000000;
+    font-size: 11px;
+    line-height: 1.3;
     width: 100%;
+    max-width: 140mm;
+    margin: 0 auto;
     box-sizing: border-box;
+    background: #ffffff;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -116,6 +175,10 @@ export const PURCHASE_A4_PRINT_CSS = `
     }
   }
   @media print {
+    .purchase-a4-root {
+      max-width: 100% !important;
+      width: 100% !important;
+    }
     .purchase-a4-page {
       margin: 0 !important;
       border: none !important;
@@ -126,138 +189,453 @@ export const PURCHASE_A4_PRINT_CSS = `
       break-before: page !important;
     }
     .pi-table tr { page-break-inside: avoid; break-inside: avoid; }
-    .pi-footer { page-break-inside: auto; break-inside: auto; }
+    .pi-footer { page-break-inside: avoid; break-inside: avoid; }
   }
-  .pi-header-full {
-    text-align: center;
-    border-bottom: 2px solid #0f172a;
-    padding: 4px 0 5px;
+
+  /* Header */
+  .pi-header-table {
+    width: 100%;
+    border-collapse: collapse;
+    border: none;
     margin-bottom: 5px;
   }
-  .pi-header-full .pi-ur {
-    font-size: 17px;
-    font-weight: 800;
-    direction: rtl;
-    margin: 0 0 3px;
-    line-height: 1.25;
-    color: #0f172a;
+  .pi-header-table td {
+    border: none;
+    padding: 0;
+    vertical-align: top;
   }
-  .pi-header-full .pi-addr {
-    direction: rtl;
-    color: #047857;
-    font-weight: 700;
-    margin: 0 0 3px;
-    font-size: 10px;
-    line-height: 1.3;
+  .pi-brand-table {
+    border-collapse: collapse;
+    border: none;
   }
-  .pi-header-full .pi-phone {
-    font-weight: 700;
-    margin: 0 0 2px;
-    font-size: 10.5px;
-    color: #334155;
+  .pi-brand-table td {
+    border: none;
+    padding: 0;
   }
-  .pi-header-full .pi-title {
-    display: inline-block;
+  .pi-logo {
+    width: 44px;
+    height: 44px;
+    object-fit: contain;
+    display: block;
+    margin-right: 8px;
+  }
+  .pi-company-name {
+    font-size: 16.5px;
+    font-weight: 900;
+    letter-spacing: 0.03em;
+    line-height: 1.12;
+    color: #000000;
+  }
+  .pi-company-city {
     font-size: 11px;
     font-weight: 800;
-    letter-spacing: 1.2px;
+    letter-spacing: 0.05em;
+    line-height: 1.18;
+    color: #1e293b;
     text-transform: uppercase;
-    margin: 2px 0 0;
-    padding: 3px 12px;
-    border: 1px solid #cbd5e1;
-    border-radius: 4px;
-    background: #f8fafc;
+    margin-top: 1px;
+  }
+  .pi-company-addr {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #333333;
+    line-height: 1.2;
+    margin-top: 2px;
+  }
+  .pi-company-phone {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #000000;
+    line-height: 1.2;
+    margin-top: 2px;
+  }
+  .pi-doc-title {
+    font-size: 18px;
+    font-weight: 700;
+    font-family: Georgia, 'Times New Roman', serif;
+    font-style: italic;
+    letter-spacing: 0.02em;
+    color: #000000;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    line-height: 1.12;
+  }
+  .pi-copy-badge {
+    display: inline-block;
+    margin-top: 5px;
+    padding: 3px 9px;
+    border-radius: 3px;
+    font-size: 9.5px;
+    font-weight: 800;
+    line-height: 1.25;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    background-color: #1e40af;
+    color: #ffffff;
+    vertical-align: middle;
+  }
+  .pi-copy-badge--return {
+    background-color: #b91c1c;
+  }
+  .pi-divider {
+    border-bottom: 1.5px solid #000000;
+    margin-bottom: 7px;
+    width: 100%;
   }
   .pi-header-mini {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    border-bottom: 1px solid #94a3b8;
+    border-bottom: 1.5px solid #000000;
     padding-bottom: 4px;
-    margin-bottom: 5px;
+    margin-bottom: 6px;
     font-size: 10.5px;
     font-weight: 700;
-    color: #334155;
+    color: #000000;
   }
-  .pi-meta {
-    display: flex;
-    justify-content: space-between;
-    gap: 6px;
-    margin-bottom: 4px;
-    padding-bottom: 3px;
-    border-bottom: 1px solid #e2e8f0;
+  .pi-page-no {
     font-size: 10px;
-    line-height: 1.35;
+    color: #475569;
+    font-weight: 600;
   }
-  .pi-meta-col { flex: 1; min-width: 0; }
-  .pi-meta-right { text-align: right; }
-  .pi-meta-row { margin: 0 0 2px; }
-  .pi-meta-row:last-child { margin-bottom: 0; }
-  .pi-meta-label { color: #64748b; font-weight: 600; margin-right: 4px; }
-  .pi-meta-value { color: #0f172a; font-weight: 700; }
+
+  /* Info Boxes */
+  .pi-meta-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    margin-bottom: 7px;
+  }
+  .pi-meta-card {
+    vertical-align: top;
+    border: 1px solid #000000;
+    border-radius: 4px;
+    padding: 5px 7px;
+  }
+  .pi-meta-spacer {
+    width: 8px;
+    border: none;
+    padding: 0;
+  }
+  .pi-meta-inner {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10.5px;
+    line-height: 1.3;
+  }
+  .pi-meta-inner td {
+    border: none;
+    padding: 1.5px 0;
+    vertical-align: top;
+  }
+  .pi-meta-lbl {
+    font-weight: 700;
+    color: #222222;
+    white-space: nowrap;
+    padding-right: 6px !important;
+  }
+  .pi-meta-val {
+    font-weight: 600;
+    color: #000000;
+    word-break: break-word;
+  }
+  .pi-meta-val-normal {
+    font-weight: 500;
+    color: #111111;
+    word-break: break-word;
+  }
+
+  /* Items Table */
   .pi-table {
     width: 100%;
     border-collapse: collapse;
-    table-layout: fixed;
-    margin: 0 0 4px;
+    border: 1px solid #000000;
+    font-size: 11px;
+    line-height: 1.3;
+    margin: 0 0 8px;
   }
   .pi-table th,
   .pi-table td {
-    border: 1px solid #cbd5e1;
-    padding: 2px 4px;
+    border: 1px solid #000000;
+    padding: 4.5px 6px;
     vertical-align: middle;
     word-wrap: break-word;
-    font-size: 10px;
-    line-height: 1.22;
   }
   .pi-table th {
-    background: #475569;
-    color: #fff;
+    background-color: #f1f5f9;
+    color: #000000;
     font-weight: 700;
-    font-size: 10px;
-    padding: 3px 4px;
+    font-size: 10.5px;
+    text-align: left;
   }
-  .pi-table tbody tr:nth-child(even) { background: #f8fafc; }
-  .pi-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .pi-table td.pi-product { font-weight: 600; color: #0f172a; }
+  .pi-table th.center,
+  .pi-table td.center {
+    text-align: center;
+  }
+  .pi-table th.num,
+  .pi-table td.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .pi-table tbody tr:nth-child(even) {
+    background-color: #fafbfc;
+  }
+  .pi-table td.pi-product {
+    font-weight: 600;
+    color: #000000;
+  }
+  .pi-item-sub {
+    font-size: 9.5px;
+    color: #475569;
+    font-weight: 500;
+    margin-top: 1px;
+    line-height: 1.2;
+  }
   .pi-table tr.pi-total td {
-    background: #e2e8f0;
+    background-color: #f1f5f9;
     font-weight: 800;
-    border-top: 2px solid #94a3b8;
+    color: #000000;
+    border-top: 1.5px solid #000000;
   }
-  .pi-footer {
-    display: flex;
-    gap: 6px;
-    margin-top: 6px;
-    align-items: flex-start;
+
+  /* Bottom Section */
+  .pi-footer-table {
+    width: 100%;
+    border-collapse: collapse;
+    border: none;
+    margin-top: 4px;
   }
-  .pi-footer-col { flex: 1; min-width: 0; }
-  .pi-sum-table { width: 100%; border-collapse: collapse; margin-bottom: 4px; }
-  .pi-sum-table td {
-    border: 1px solid #cbd5e1;
-    padding: 2px 5px;
-    font-size: 10px;
+  .pi-footer-table > tbody > tr > td {
+    border: none;
+    padding: 0;
+  }
+  .pi-footer-left {
+    vertical-align: bottom;
+    padding-right: 10px !important;
+  }
+  .pi-footer-right {
+    vertical-align: top;
+    width: 235px;
+  }
+  .pi-box {
+    border: 1px solid #000000;
+    border-radius: 4px;
+    overflow: hidden;
+    margin-bottom: 6px;
+  }
+  .pi-sum-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10.5px;
     line-height: 1.3;
   }
-  .pi-sum-table td:first-child { font-weight: 700; color: #334155; }
-  .pi-sum-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
-  .pi-sum-table tr.pi-highlight td { background: #f1f5f9; font-weight: 800; }
-  .pi-section-title td { text-align: center; font-weight: 800; font-size: 10px; }
-  .pi-section-blue td { background: #e3f2fd !important; color: #1565c0; }
-  .pi-section-orange td { background: #fff3e0 !important; color: #e65100; }
-  .pi-page-no { font-size: 10px; color: #64748b; font-weight: 600; }
+  .pi-sum-table td {
+    border: none;
+    border-bottom: 1px solid #cbd5e1;
+    padding: 3.5px 7px;
+    vertical-align: middle;
+  }
+  .pi-sum-table tr:last-child td {
+    border-bottom: none;
+  }
+  .pi-sum-table td:first-child {
+    font-weight: 600;
+    color: #1e293b;
+  }
+  .pi-sum-table td:last-child {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    color: #000000;
+    white-space: nowrap;
+  }
+  .pi-sum-table tr.pi-subtotal-row td {
+    background-color: #f8fafc;
+    border-bottom: 1px solid #000000;
+    font-weight: 800;
+    font-size: 11px;
+    color: #000000;
+    padding: 4px 7px;
+  }
+  .pi-sum-table tr.pi-highlight td {
+    background-color: #f1f5f9;
+    font-weight: 800;
+    font-size: 11px;
+    color: #000000;
+    padding: 4px 7px;
+  }
+  .pi-sum-table tr.pi-due-row td:last-child {
+    color: #b91c1c;
+    font-weight: 800;
+  }
+  .pi-sum-table tr.pi-paid-row td:last-child {
+    color: #15803d;
+    font-weight: 800;
+  }
+  .pi-sum-table tr.pi-muted td {
+    color: #64748b;
+  }
+  .pi-sum-table tr.pi-section-title td {
+    text-align: center;
+    font-weight: 800;
+    font-size: 10px;
+    background: #eff6ff;
+    color: #1e40af;
+    border-bottom: 1px solid #bfdbfe;
+  }
+  .pi-sig-block {
+    margin-top: 14px;
+  }
+  .pi-sig-line {
+    font-size: 11px;
+    font-weight: 700;
+    color: #000000;
+    margin-bottom: 6px;
+  }
+  .pi-dev-credit {
+    font-size: 9.5px;
+    color: #64748b;
+    font-style: italic;
+  }
 `;
+
+function renderFullHeaderHtml(bill, ctx) {
+  const isReturn = isPurchaseReturnBill(bill);
+  const phone = (ctx.phoneLine || `Ph: ${(COMPANY.phones || ['0302-2133218', '0347-7743218']).join(', ')}`).replace('Ph:- ', 'Ph: ');
+  const docTitle = isReturn ? 'Purchase Return' : 'Purchase Invoice';
+  const badgeText = isReturn ? 'RETURN COPY' : 'PURCHASE COPY';
+  const badgeCls = isReturn ? 'pi-copy-badge pi-copy-badge--return' : 'pi-copy-badge';
+
+  return `<table class="pi-header-table">
+    <tbody>
+      <tr>
+        <td>
+          <table class="pi-brand-table">
+            <tbody>
+              <tr>
+                <td style="vertical-align:middle;">
+                  <img src="/zain-logo.png" alt="Zain Traders" class="pi-logo" />
+                </td>
+                <td style="vertical-align:top;">
+                  <div class="pi-company-name">ZAIN TRADERS</div>
+                  <div class="pi-company-city">Mandi Bahauddin</div>
+                  <div class="pi-company-addr">Phalia Road , Near Aljannat Petrol pump M.B.Din.</div>
+                  <div class="pi-company-phone">${esc(phone)}</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </td>
+        <td style="text-align:right;">
+          <div class="pi-doc-title">${esc(docTitle)}</div>
+          <div><span class="${badgeCls}">${esc(badgeText)}</span></div>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="pi-divider"></div>`;
+}
+
+function renderMiniHeaderHtml(bill, pageNo, totalPages) {
+  const label = isPurchaseReturnBill(bill) ? 'PURCHASE RETURN' : 'PURCHASE INVOICE';
+  return `<div class="pi-header-mini">
+    <span>ZAIN TRADERS — ${label} #${esc(bill.pur_id)}</span>
+    <span class="pi-page-no">Page ${pageNo} of ${totalPages}</span>
+  </div>`;
+}
+
+function renderMetaHtml(bill, ctx) {
+  const { formatDatePK, formatTimePK, createdByFor } = ctx;
+  const createdBy = typeof createdByFor === 'function' ? createdByFor(bill) : (createdByFor || '-');
+  const supplierName = bill.customer?.cus_name || 'N/A';
+  const supplierUrdu = bill.customer?.name_urdu ? ` (${bill.customer.name_urdu})` : '';
+  const phone = cleanDisplayText(bill.customer?.cus_phone_no || bill.customer?.phone);
+  const address = cleanDisplayText(
+    [bill.customer?.cus_address, bill.customer?.city?.city_name].filter((v) => cleanDisplayText(v) !== '-').join(', ')
+  );
+  const vehicle = cleanDisplayText(bill.vehicle_no);
+  const dcNo = cleanDisplayText(bill.dc_no);
+  const supplierInv = cleanDisplayText(bill.invoice_number);
+  const dateStr = formatShortDate(bill?.created_at, formatDatePK);
+  const timeStr = typeof formatTimePK === 'function' ? (formatTimePK(bill?.created_at) || '') : '';
+  const billType = isPurchaseReturnBill(bill) ? 'PURCHASE RETURN' : 'PURCHASE';
+
+  return `<table class="pi-meta-table">
+    <tbody>
+      <tr>
+        <td class="pi-meta-card" style="width:58%;">
+          <table class="pi-meta-inner">
+            <tbody>
+              <tr>
+                <td class="pi-meta-lbl" style="width:74px;">SUPPLIER:</td>
+                <td class="pi-meta-val">${esc(supplierName + supplierUrdu)}</td>
+              </tr>
+              <tr>
+                <td class="pi-meta-lbl">PHONE:</td>
+                <td class="pi-meta-val-normal">${esc(phone)}</td>
+              </tr>
+              <tr>
+                <td class="pi-meta-lbl">ADDRESS:</td>
+                <td class="pi-meta-val-normal">${esc(address)}</td>
+              </tr>
+              <tr>
+                <td class="pi-meta-lbl">VEHICLE:</td>
+                <td class="pi-meta-val-normal">${esc(vehicle)}</td>
+              </tr>
+              <tr>
+                <td class="pi-meta-lbl">CREATED BY:</td>
+                <td class="pi-meta-val-normal">${esc(createdBy)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </td>
+        <td class="pi-meta-spacer"></td>
+        <td class="pi-meta-card" style="width:42%;">
+          <table class="pi-meta-inner">
+            <tbody>
+              <tr>
+                <td class="pi-meta-lbl" style="width:62px;">PUR. NO.:</td>
+                <td class="pi-meta-val">#${esc(bill.pur_id ?? '—')}</td>
+              </tr>
+              <tr>
+                <td class="pi-meta-lbl">DATE:</td>
+                <td class="pi-meta-val-normal">${esc(dateStr)}${timeStr ? ` · ${esc(timeStr)}` : ''}</td>
+              </tr>
+              <tr>
+                <td class="pi-meta-lbl">INV. NO.:</td>
+                <td class="pi-meta-val-normal">${esc(supplierInv)}</td>
+              </tr>
+              <tr>
+                <td class="pi-meta-lbl">DC NO.:</td>
+                <td class="pi-meta-val-normal">${esc(dcNo)}</td>
+              </tr>
+              <tr>
+                <td class="pi-meta-lbl">TYPE:</td>
+                <td class="pi-meta-val-normal">${esc(billType)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </td>
+      </tr>
+    </tbody>
+  </table>`;
+}
 
 function renderItemsTableHtml(pageDetails, startIndex, ctx, { showGrandTotal, allDetails }) {
   const { fmtAmt } = ctx;
   let body = pageDetails.map((detail, i) => {
     const sn = startIndex + i + 1;
+    const sub = lineSubText(detail);
     return `<tr>
-      <td class="num">${sn}</td>
-      <td class="pi-product">${esc(lineTitle(detail))}</td>
-      <td class="num">${esc(detail.qnty ?? 0)}</td>
+      <td class="center" style="font-weight:600;">${sn}</td>
+      <td class="pi-product">
+        <div>${esc(lineTitle(detail))}</div>
+        ${sub ? `<div class="pi-item-sub">${esc(sub)}</div>` : ''}
+      </td>
+      <td class="num">${esc(formatQty(detail.qnty))}</td>
       <td class="num">${esc(fmtAmt(lineRate(detail)))}</td>
-      <td class="num">${esc(fmtAmt(lineAmount(detail)))}</td>
+      <td class="num" style="font-weight:700;">${esc(fmtAmt(lineAmount(detail)))}</td>
     </tr>`;
   }).join('');
 
@@ -265,110 +643,96 @@ function renderItemsTableHtml(pageDetails, startIndex, ctx, { showGrandTotal, al
     const totalQty = sumDetails(allDetails, (d) => d.qnty);
     const totalAmt = sumDetails(allDetails, lineAmount);
     body += `<tr class="pi-total">
-      <td></td>
-      <td><strong>Total</strong></td>
-      <td class="num"><strong>${esc(totalQty)}</strong></td>
-      <td></td>
-      <td class="num"><strong>${esc(fmtAmt(totalAmt))}</strong></td>
+      <td class="center"></td>
+      <td>Total (${allDetails.length} ${allDetails.length === 1 ? 'item' : 'items'})</td>
+      <td class="num">${esc(formatQty(totalQty))}</td>
+      <td class="center">—</td>
+      <td class="num">${esc(fmtAmt(totalAmt))}</td>
     </tr>`;
   }
 
   return `<table class="pi-table">
-    <thead><tr>
-      <th style="width:8%">S#</th>
-      <th style="width:44%">Product Name</th>
-      <th style="width:12%">Qty</th>
-      <th style="width:18%">Rate</th>
-      <th style="width:18%">Amount</th>
-    </tr></thead>
+    <thead>
+      <tr>
+        <th class="center" style="width:7%;">#</th>
+        <th style="width:45%;">Item Name</th>
+        <th class="num" style="width:14%;">Qty (SqFt)</th>
+        <th class="num" style="width:16%;">Rate</th>
+        <th class="num" style="width:18%;">Amount</th>
+      </tr>
+    </thead>
     <tbody>${body}</tbody>
   </table>`;
 }
 
 function renderFooterHtml(bill, ctx) {
   const { fmtAmt, getInvoiceNet, getInvoiceRemainingDue, getSupplierBalanceAfterBill } = ctx;
-  const outLab = parseFloat(bill.out_labour_amount || 0);
-  const outDel = parseFloat(bill.out_delivery_amount || 0);
-  const inLab = parseFloat(bill.incity_own_labour || 0);
-  const inDel = parseFloat(bill.incity_own_delivery || 0);
-  const showOuter = outLab > 0 || outDel > 0;
-  const showIncity = inLab > 0 || inDel > 0;
+  const subtotal = parseFloat(bill.total_amount || 0);
+  const discount = parseFloat(bill.discount || 0);
+  const carriage = parseFloat(bill.transport_amount || 0);
+  const grandTotal = getInvoiceNet(bill);
+  const cashPaid = parseFloat(bill.cash_payment || 0);
+  const bankPaid = parseFloat(bill.bank_payment || 0);
+  const totalPaid = parseFloat(bill.payment || (cashPaid + bankPaid) || 0);
+  const remainingDue = getInvoiceRemainingDue(bill);
+  const prevBal = parseFloat(bill.previous_customer_balance ?? bill.customer?.cus_balance ?? 0);
+  const totalSupplierDue = getSupplierBalanceAfterBill(bill);
+  const bankLabel = bill?.bank_title ? `Bank Paid (${bill.bank_title})` : 'Bank Paid';
+  const dueRowCls = remainingDue > 0 ? 'pi-highlight pi-due-row' : 'pi-highlight pi-paid-row';
+  const totalBalCls = totalSupplierDue > 0 ? 'pi-highlight pi-due-row' : 'pi-highlight pi-paid-row';
 
-  let left = `<table class="pi-sum-table">
-    <tr><td>Previous Balance</td><td>${esc(fmtAmt(bill.previous_customer_balance ?? bill.customer?.cus_balance ?? 0))}</td></tr>
-    <tr><td>Current Due</td><td>${esc(fmtAmt(getInvoiceRemainingDue(bill)))}</td></tr>
-    <tr class="pi-highlight"><td>Total Due</td><td>${esc(fmtAmt(getSupplierBalanceAfterBill(bill)))}</td></tr>
-  </table>`;
-
-  if (showOuter) {
-    left += `<table class="pi-sum-table"><tr class="pi-section-title pi-section-blue"><td colspan="2">Outer Cargo Charges</td></tr>`;
-    if (outLab > 0) left += `<tr><td>Out Labour</td><td>${esc(fmtAmt(outLab))}</td></tr>`;
-    if (outDel > 0) left += `<tr><td>Out Delivery</td><td>${esc(fmtAmt(outDel))}</td></tr>`;
-    left += `<tr class="pi-highlight pi-section-blue"><td>Total Outer Charges</td><td>${esc(fmtAmt(outLab + outDel))}</td></tr></table>`;
-  }
-
-  if (showIncity) {
-    left += `<table class="pi-sum-table"><tr class="pi-section-title pi-section-orange"><td colspan="2">Incity Charges</td></tr>`;
-    if (inLab > 0) left += `<tr><td>Incity Labour</td><td>${esc(fmtAmt(inLab))}</td></tr>`;
-    if (inDel > 0) left += `<tr><td>Incity Delivery</td><td>${esc(fmtAmt(inDel))}</td></tr>`;
-    left += `<tr class="pi-highlight pi-section-orange"><td>Total Incity Charges</td><td>${esc(fmtAmt(inLab + inDel))}</td></tr></table>`;
-  }
-
-  const bankLabel = bill?.bank_title ? `Bank Payment (${bill.bank_title})` : 'Bank Payment';
-  let right = `<table class="pi-sum-table">
-    <tr><td>Bill Amount</td><td>${esc(fmtAmt(bill.total_amount || 0))}</td></tr>`;
-  if (parseFloat(bill.discount || 0) > 0) {
-    right += `<tr><td>Discount</td><td>-${esc(fmtAmt(bill.discount))}</td></tr>`;
-  }
-  if (parseFloat(bill.transport_amount || 0) > 0) {
-    right += `<tr><td>Carriage Charges</td><td>-${esc(fmtAmt(bill.transport_amount))}</td></tr>`;
-  }
-  right += `<tr class="pi-highlight"><td>Total Amount</td><td>${esc(fmtAmt(getInvoiceNet(bill)))}</td></tr>
-    <tr><td>Cash</td><td>${esc(fmtAmt(bill.cash_payment || 0))}</td></tr>
-    <tr><td>${esc(bankLabel)}</td><td>${esc(fmtAmt(bill.bank_payment || 0))}</td></tr>
-    <tr><td>Total Received</td><td>${esc(fmtAmt(bill.payment || 0))}</td></tr>
-    <tr class="pi-highlight"><td>Remaining Due</td><td>${esc(fmtAmt(getInvoiceRemainingDue(bill)))}</td></tr>
-  </table>`;
-
-  return `<div class="pi-footer"><div class="pi-footer-col">${left}</div><div class="pi-footer-col">${right}</div></div>`;
-}
-
-function renderMetaHtml(bill, ctx) {
-  const { formatDatePK, formatTimePK, createdByFor } = ctx;
-  const createdBy = typeof createdByFor === 'function' ? createdByFor(bill) : (createdByFor || '—');
-  return `<div class="pi-meta">
-    <div class="pi-meta-col">
-      <p class="pi-meta-row"><span class="pi-meta-label">Customer:</span><span class="pi-meta-value">${esc(bill.customer?.cus_name || 'N/A')}</span></p>
-      <p class="pi-meta-row"><span class="pi-meta-label">Phone:</span><span class="pi-meta-value">${esc(bill.customer?.cus_phone_no || 'N/A')}</span></p>
-      <p class="pi-meta-row"><span class="pi-meta-label">Address:</span><span class="pi-meta-value">${esc(bill.customer?.cus_address || 'N/A')}</span></p>
-      ${bill.vehicle_no ? `<p class="pi-meta-row"><span class="pi-meta-label">Vehicle:</span><span class="pi-meta-value">${esc(bill.vehicle_no)}</span></p>` : ''}
-      ${bill.dc_no ? `<p class="pi-meta-row"><span class="pi-meta-label">DC No.:</span><span class="pi-meta-value">${esc(bill.dc_no)}</span></p>` : ''}
+  const leftHtml = `
+    <div class="pi-box">
+      <table class="pi-sum-table">
+        <tbody>
+          <tr class="pi-muted"><td>Prev. Balance:</td><td>${esc(fmtAmt(prevBal))}</td></tr>
+          <tr><td>Current Bill Due:</td><td>${esc(fmtAmt(remainingDue))}</td></tr>
+          <tr class="${totalBalCls}"><td>Total Balance:</td><td>${esc(fmtAmt(totalSupplierDue))}</td></tr>
+        </tbody>
+      </table>
     </div>
-    <div class="pi-meta-col pi-meta-right">
-      <p class="pi-meta-row"><span class="pi-meta-label">Invoice No:</span><span class="pi-meta-value">#${esc(bill.pur_id)}</span></p>
-      <p class="pi-meta-row"><span class="pi-meta-label">Date:</span><span class="pi-meta-value">${esc(formatDatePK(bill?.created_at) || '—')}</span></p>
-      <p class="pi-meta-row"><span class="pi-meta-label">Time:</span><span class="pi-meta-value">${esc(formatTimePK(bill?.created_at) || '—')}</span></p>
-      <p class="pi-meta-row"><span class="pi-meta-label">Bill Type:</span><span class="pi-meta-value">${esc(bill.bill_type || 'PURCHASE')}</span></p>
-      <p class="pi-meta-row"><span class="pi-meta-label">Created By:</span><span class="pi-meta-value">${esc(createdBy)}</span></p>
+    <div class="pi-sig-block">
+      <div class="pi-sig-line">Signature &amp; Stamp _____________________</div>
+      <div class="pi-dev-credit">Software Developed by RapidTechPro 0300-4657827</div>
     </div>
-  </div>`;
-}
+  `;
 
-function renderFullHeaderHtml(ctx) {
-  const phone = ctx.phoneLine || `Ph:- ${(COMPANY.phones || ['0302-2133218', '0347-7743218']).join(', ')}`;
-  return `<div class="pi-header-full">
-    <p class="pi-ur">${esc(COMPANY.nameUr)}</p>
-    <p class="pi-addr">Phalia Road , Near Aljannat Petrol pump M.B.Din.</p>
-    <p class="pi-phone">${esc(phone)}</p>
-    <p class="pi-title">Purchase Invoice</p>
-  </div>`;
-}
+  let paymentRows = '';
+  if (cashPaid > 0 && bankPaid > 0) {
+    paymentRows = `
+      <tr><td>Cash Paid:</td><td>${esc(fmtAmt(cashPaid))}</td></tr>
+      <tr><td>${esc(bankLabel)}:</td><td>${esc(fmtAmt(bankPaid))}</td></tr>
+    `;
+  } else if (bankPaid > 0) {
+    paymentRows = `<tr><td>${esc(bankLabel)}:</td><td>${esc(fmtAmt(bankPaid))}</td></tr>`;
+  } else {
+    paymentRows = `<tr><td>Cash Paid:</td><td>${esc(fmtAmt(cashPaid))}</td></tr>`;
+  }
 
-function renderMiniHeaderHtml(bill, pageNo, totalPages) {
-  return `<div class="pi-header-mini">
-    <span>${esc(COMPANY.nameUr)} — PURCHASE INVOICE #${esc(bill.pur_id)}</span>
-    <span class="pi-page-no">Page ${pageNo} of ${totalPages}</span>
-  </div>`;
+  const rightHtml = `
+    <div class="pi-box">
+      <table class="pi-sum-table">
+        <tbody>
+          <tr><td>Subtotal:</td><td>${esc(fmtAmt(subtotal))}</td></tr>
+          <tr><td>Discount:</td><td>${discount > 0 ? `-${esc(fmtAmt(discount))}` : '0.00'}</td></tr>
+          <tr><td>Carriage Charges:</td><td>${carriage > 0 ? `-${esc(fmtAmt(carriage))}` : '0.00'}</td></tr>
+          <tr class="pi-subtotal-row"><td>Grand Total:</td><td>${esc(fmtAmt(grandTotal))}</td></tr>
+          ${paymentRows}
+          <tr><td>Total Paid:</td><td>${esc(fmtAmt(totalPaid))}</td></tr>
+          <tr class="${dueRowCls}"><td>Remaining Due:</td><td>${esc(fmtAmt(remainingDue))}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  return `<table class="pi-footer-table pi-footer">
+    <tbody>
+      <tr>
+        <td class="pi-footer-left">${leftHtml}</td>
+        <td class="pi-footer-right">${rightHtml}</td>
+      </tr>
+    </tbody>
+  </table>`;
 }
 
 export function removePurchasePrintMount() {
@@ -397,7 +761,7 @@ export function buildPurchaseA4PrintHtml(bill, ctx) {
     const startIndex = purchaseDetailStartIndexForPage(pageIdx, pages);
     const pageClass = pageIdx > 0 ? 'purchase-a4-page purchase-a4-page--continued' : 'purchase-a4-page';
     parts.push(`<div class="${pageClass}">`);
-    parts.push(isFirst ? renderFullHeaderHtml(ctx) : renderMiniHeaderHtml(bill, pageIdx + 1, totalPages));
+    parts.push(isFirst ? renderFullHeaderHtml(bill, ctx) : renderMiniHeaderHtml(bill, pageIdx + 1, totalPages));
     if (isFirst) parts.push(renderMetaHtml(bill, ctx));
     parts.push(renderItemsTableHtml(pageDetails, startIndex, ctx, {
       showGrandTotal: isLast,
@@ -425,6 +789,13 @@ export function purchaseInvoicePdfFileName(bill) {
 export async function downloadPurchaseInvoicePdf(bill, ctx) {
   if (!bill) throw new Error('No purchase invoice to download');
 
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await Promise.race([
+      document.fonts.ready,
+      new Promise((r) => setTimeout(r, 300)),
+    ]);
+  }
+
   const host = document.createElement('div');
   host.setAttribute('aria-hidden', 'true');
   host.style.cssText = [
@@ -433,7 +804,7 @@ export async function downloadPurchaseInvoicePdf(bill, ctx) {
     'top:0',
     `width:${PURCHASE_INVOICE_PAGE_WIDTH_MM}mm`,
     'box-sizing:border-box',
-    'padding:0.5cm 1cm',
+    'padding:0.5cm 0.8cm',
     'background:#fff',
     'z-index:-1',
     'pointer-events:none',
@@ -506,34 +877,43 @@ export async function downloadPurchaseInvoicePdf(bill, ctx) {
 
 function ItemsTable({ pageDetails, startIndex, ctx, showGrandTotal, allDetails }) {
   const { fmtAmt } = ctx;
+  const totalQty = sumDetails(allDetails, (d) => d.qnty);
+  const totalAmt = sumDetails(allDetails, lineAmount);
+
   return (
     <table className="pi-table">
       <thead>
         <tr>
-          <th style={{ width: '8%' }}>S#</th>
-          <th style={{ width: '44%' }}>Product Name</th>
-          <th style={{ width: '12%' }}>Qty</th>
-          <th style={{ width: '18%' }}>Rate</th>
-          <th style={{ width: '18%' }}>Amount</th>
+          <th className="center" style={{ width: '7%' }}>#</th>
+          <th style={{ width: '45%' }}>Item Name</th>
+          <th className="num" style={{ width: '14%' }}>Qty (SqFt)</th>
+          <th className="num" style={{ width: '16%' }}>Rate</th>
+          <th className="num" style={{ width: '18%' }}>Amount</th>
         </tr>
       </thead>
       <tbody>
-        {pageDetails.map((detail, i) => (
-          <tr key={detail.pur_detail_id || `${startIndex}-${i}`}>
-            <td className="num">{startIndex + i + 1}</td>
-            <td className="pi-product">{lineTitle(detail)}</td>
-            <td className="num">{detail.qnty ?? 0}</td>
-            <td className="num">{fmtAmt(lineRate(detail))}</td>
-            <td className="num">{fmtAmt(lineAmount(detail))}</td>
-          </tr>
-        ))}
+        {pageDetails.map((detail, i) => {
+          const sub = lineSubText(detail);
+          return (
+            <tr key={detail.pur_detail_id || `${startIndex}-${i}`}>
+              <td className="center" style={{ fontWeight: 600 }}>{startIndex + i + 1}</td>
+              <td className="pi-product">
+                <div>{lineTitle(detail)}</div>
+                {sub ? <div className="pi-item-sub">{sub}</div> : null}
+              </td>
+              <td className="num">{formatQty(detail.qnty)}</td>
+              <td className="num">{fmtAmt(lineRate(detail))}</td>
+              <td className="num" style={{ fontWeight: 700 }}>{fmtAmt(lineAmount(detail))}</td>
+            </tr>
+          );
+        })}
         {showGrandTotal && (
           <tr className="pi-total">
-            <td />
-            <td><strong>Total</strong></td>
-            <td className="num"><strong>{sumDetails(allDetails, (d) => d.qnty)}</strong></td>
-            <td />
-            <td className="num"><strong>{fmtAmt(sumDetails(allDetails, lineAmount))}</strong></td>
+            <td className="center" />
+            <td>Total ({allDetails.length} {allDetails.length === 1 ? 'item' : 'items'})</td>
+            <td className="num">{formatQty(totalQty)}</td>
+            <td className="center">—</td>
+            <td className="num">{fmtAmt(totalAmt)}</td>
           </tr>
         )}
       </tbody>
@@ -543,61 +923,105 @@ function ItemsTable({ pageDetails, startIndex, ctx, showGrandTotal, allDetails }
 
 function FooterSection({ bill, ctx }) {
   const { fmtAmt, getInvoiceNet, getInvoiceRemainingDue, getSupplierBalanceAfterBill } = ctx;
-  const outLab = parseFloat(bill.out_labour_amount || 0);
-  const outDel = parseFloat(bill.out_delivery_amount || 0);
-  const inLab = parseFloat(bill.incity_own_labour || 0);
-  const inDel = parseFloat(bill.incity_own_delivery || 0);
+  const subtotal = parseFloat(bill.total_amount || 0);
+  const discount = parseFloat(bill.discount || 0);
+  const carriage = parseFloat(bill.transport_amount || 0);
+  const grandTotal = getInvoiceNet(bill);
+  const cashPaid = parseFloat(bill.cash_payment || 0);
+  const bankPaid = parseFloat(bill.bank_payment || 0);
+  const totalPaid = parseFloat(bill.payment || (cashPaid + bankPaid) || 0);
+  const remainingDue = getInvoiceRemainingDue(bill);
+  const prevBal = parseFloat(bill.previous_customer_balance ?? bill.customer?.cus_balance ?? 0);
+  const totalSupplierDue = getSupplierBalanceAfterBill(bill);
+  const bankLabel = bill?.bank_title ? `Bank Paid (${bill.bank_title})` : 'Bank Paid';
+  const dueRowCls = remainingDue > 0 ? 'pi-highlight pi-due-row' : 'pi-highlight pi-paid-row';
+  const totalBalCls = totalSupplierDue > 0 ? 'pi-highlight pi-due-row' : 'pi-highlight pi-paid-row';
 
   return (
-    <div className="pi-footer">
-      <div className="pi-footer-col">
-        <table className="pi-sum-table">
-          <tbody>
-            <tr><td>Previous Balance</td><td>{fmtAmt(bill.previous_customer_balance ?? bill.customer?.cus_balance ?? 0)}</td></tr>
-            <tr><td>Current Due</td><td>{fmtAmt(getInvoiceRemainingDue(bill))}</td></tr>
-            <tr className="pi-highlight"><td>Total Due</td><td>{fmtAmt(getSupplierBalanceAfterBill(bill))}</td></tr>
-          </tbody>
-        </table>
-        {(outLab > 0 || outDel > 0) && (
-          <table className="pi-sum-table">
-            <tbody>
-              <tr className="pi-section-title pi-section-blue"><td colSpan={2}>Outer Cargo Charges</td></tr>
-              {outLab > 0 && <tr><td>Out Labour</td><td>{fmtAmt(outLab)}</td></tr>}
-              {outDel > 0 && <tr><td>Out Delivery</td><td>{fmtAmt(outDel)}</td></tr>}
-              <tr className="pi-highlight pi-section-blue"><td>Total Outer Charges</td><td>{fmtAmt(outLab + outDel)}</td></tr>
-            </tbody>
-          </table>
-        )}
-        {(inLab > 0 || inDel > 0) && (
-          <table className="pi-sum-table">
-            <tbody>
-              <tr className="pi-section-title pi-section-orange"><td colSpan={2}>Incity Charges</td></tr>
-              {inLab > 0 && <tr><td>Incity Labour</td><td>{fmtAmt(inLab)}</td></tr>}
-              {inDel > 0 && <tr><td>Incity Delivery</td><td>{fmtAmt(inDel)}</td></tr>}
-              <tr className="pi-highlight pi-section-orange"><td>Total Incity Charges</td><td>{fmtAmt(inLab + inDel)}</td></tr>
-            </tbody>
-          </table>
-        )}
-      </div>
-      <div className="pi-footer-col">
-        <table className="pi-sum-table">
-          <tbody>
-            <tr><td>Bill Amount</td><td>{fmtAmt(bill.total_amount || 0)}</td></tr>
-            {parseFloat(bill.discount || 0) > 0 && (
-              <tr><td>Discount</td><td>-{fmtAmt(bill.discount)}</td></tr>
-            )}
-            {parseFloat(bill.transport_amount || 0) > 0 && (
-              <tr><td>Carriage Charges</td><td>-{fmtAmt(bill.transport_amount)}</td></tr>
-            )}
-            <tr className="pi-highlight"><td>Total Amount</td><td>{fmtAmt(getInvoiceNet(bill))}</td></tr>
-            <tr><td>Cash</td><td>{fmtAmt(bill.cash_payment || 0)}</td></tr>
-            <tr><td>{bill?.bank_title ? `Bank Payment (${bill.bank_title})` : 'Bank Payment'}</td><td>{fmtAmt(bill.bank_payment || 0)}</td></tr>
-            <tr><td>Total Received</td><td>{fmtAmt(bill.payment || 0)}</td></tr>
-            <tr className="pi-highlight"><td>Remaining Due</td><td>{fmtAmt(getInvoiceRemainingDue(bill))}</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <table className="pi-footer-table pi-footer">
+      <tbody>
+        <tr>
+          <td className="pi-footer-left">
+            <div className="pi-box">
+              <table className="pi-sum-table">
+                <tbody>
+                  <tr className="pi-muted">
+                    <td>Prev. Balance:</td>
+                    <td>{fmtAmt(prevBal)}</td>
+                  </tr>
+                  <tr>
+                    <td>Current Bill Due:</td>
+                    <td>{fmtAmt(remainingDue)}</td>
+                  </tr>
+                  <tr className={totalBalCls}>
+                    <td>Total Balance:</td>
+                    <td>{fmtAmt(totalSupplierDue)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div className="pi-sig-block">
+              <div className="pi-sig-line">Signature &amp; Stamp _____________________</div>
+              <div className="pi-dev-credit">Software Developed by RapidTechPro 0300-4657827</div>
+            </div>
+          </td>
+          <td className="pi-footer-right">
+            <div className="pi-box">
+              <table className="pi-sum-table">
+                <tbody>
+                  <tr>
+                    <td>Subtotal:</td>
+                    <td>{fmtAmt(subtotal)}</td>
+                  </tr>
+                  <tr>
+                    <td>Discount:</td>
+                    <td>{discount > 0 ? `-${fmtAmt(discount)}` : '0.00'}</td>
+                  </tr>
+                  <tr>
+                    <td>Carriage Charges:</td>
+                    <td>{carriage > 0 ? `-${fmtAmt(carriage)}` : '0.00'}</td>
+                  </tr>
+                  <tr className="pi-subtotal-row">
+                    <td>Grand Total:</td>
+                    <td>{fmtAmt(grandTotal)}</td>
+                  </tr>
+                  {cashPaid > 0 && bankPaid > 0 ? (
+                    <>
+                      <tr>
+                        <td>Cash Paid:</td>
+                        <td>{fmtAmt(cashPaid)}</td>
+                      </tr>
+                      <tr>
+                        <td>{bankLabel}:</td>
+                        <td>{fmtAmt(bankPaid)}</td>
+                      </tr>
+                    </>
+                  ) : bankPaid > 0 ? (
+                    <tr>
+                      <td>{bankLabel}:</td>
+                      <td>{fmtAmt(bankPaid)}</td>
+                    </tr>
+                  ) : (
+                    <tr>
+                      <td>Cash Paid:</td>
+                      <td>{fmtAmt(cashPaid)}</td>
+                    </tr>
+                  )}
+                  <tr>
+                    <td>Total Paid:</td>
+                    <td>{fmtAmt(totalPaid)}</td>
+                  </tr>
+                  <tr className={dueRowCls}>
+                    <td>Remaining Due:</td>
+                    <td>{fmtAmt(remainingDue)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
   );
 }
 
@@ -609,13 +1033,25 @@ export function PurchaseInvoiceA4Document({ bill, ctx }) {
   if (!bill) return null;
   const allDetails = bill.purchase_details || [];
   const totalPages = pages.length;
-  const createdBy = typeof ctx.createdByFor === 'function' ? ctx.createdByFor(bill) : '—';
-  const phone = ctx.phoneLine || `Ph:- ${(COMPANY.phones || ['0302-2133218', '0347-7743218']).join(', ')}`;
+  const createdBy = typeof ctx.createdByFor === 'function' ? ctx.createdByFor(bill) : '-';
+  const phoneLine = (ctx.phoneLine || `Ph: ${(COMPANY.phones || ['0302-2133218', '0347-7743218']).join(', ')}`).replace('Ph:- ', 'Ph: ');
+  const isReturn = isPurchaseReturnBill(bill);
+  const supplierName = bill.customer?.cus_name || 'N/A';
+  const supplierUrdu = bill.customer?.name_urdu ? ` (${bill.customer.name_urdu})` : '';
+  const supplierPhone = cleanDisplayText(bill.customer?.cus_phone_no || bill.customer?.phone);
+  const supplierAddress = cleanDisplayText(
+    [bill.customer?.cus_address, bill.customer?.city?.city_name].filter((v) => cleanDisplayText(v) !== '-').join(', ')
+  );
+  const vehicle = cleanDisplayText(bill.vehicle_no);
+  const dcNo = cleanDisplayText(bill.dc_no);
+  const supplierInv = cleanDisplayText(bill.invoice_number);
+  const dateStr = formatShortDate(bill?.created_at, ctx.formatDatePK);
+  const timeStr = typeof ctx.formatTimePK === 'function' ? (ctx.formatTimePK(bill?.created_at) || '') : '';
 
   return (
     <>
       <style>{PURCHASE_A4_PRINT_CSS}</style>
-      <div className="purchase-a4-root">
+      <div className="purchase-a4-root" data-commercial-invoice-receipt="true" data-copy-type="CUSTOMER">
         {pages.map((pageDetails, pageIdx) => {
           if (!pageDetails.length) return null;
           const isFirst = pageIdx === 0;
@@ -627,36 +1063,109 @@ export function PurchaseInvoiceA4Document({ bill, ctx }) {
               className={pageIdx > 0 ? 'purchase-a4-page purchase-a4-page--continued' : 'purchase-a4-page'}
             >
               {isFirst ? (
-                <div className="pi-header-full">
-                  <p className="pi-ur">{COMPANY.nameUr}</p>
-                  <p className="pi-addr">Phalia Road , Near Aljannat Petrol pump M.B.Din.</p>
-                  <p className="pi-phone">{phone}</p>
-                  <p className="pi-title">Purchase Invoice</p>
-                </div>
+                <>
+                  <table className="pi-header-table">
+                    <tbody>
+                      <tr>
+                        <td>
+                          <table className="pi-brand-table">
+                            <tbody>
+                              <tr>
+                                <td style={{ verticalAlign: 'middle' }}>
+                                  <img src="/zain-logo.png" alt="Zain Traders" className="pi-logo" />
+                                </td>
+                                <td style={{ verticalAlign: 'top' }}>
+                                  <div className="pi-company-name">ZAIN TRADERS</div>
+                                  <div className="pi-company-city">Mandi Bahauddin</div>
+                                  <div className="pi-company-addr">Phalia Road , Near Aljannat Petrol pump M.B.Din.</div>
+                                  <div className="pi-company-phone">{phoneLine}</div>
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div className="pi-doc-title">{isReturn ? 'Purchase Return' : 'Purchase Invoice'}</div>
+                          <div>
+                            <span className={isReturn ? 'pi-copy-badge pi-copy-badge--return' : 'pi-copy-badge'}>
+                              {isReturn ? 'RETURN COPY' : 'PURCHASE COPY'}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <div className="pi-divider" />
+                </>
               ) : (
                 <div className="pi-header-mini">
-                  <span>{COMPANY.nameUr} — PURCHASE INVOICE #{bill.pur_id}</span>
+                  <span>ZAIN TRADERS — {isReturn ? 'PURCHASE RETURN' : 'PURCHASE INVOICE'} #{bill.pur_id}</span>
                   <span className="pi-page-no">Page {pageIdx + 1} of {totalPages}</span>
                 </div>
               )}
+
               {isFirst && (
-                <div className="pi-meta">
-                  <div className="pi-meta-col">
-                    <p className="pi-meta-row"><span className="pi-meta-label">Customer:</span><span className="pi-meta-value">{bill.customer?.cus_name || 'N/A'}</span></p>
-                    <p className="pi-meta-row"><span className="pi-meta-label">Phone:</span><span className="pi-meta-value">{bill.customer?.cus_phone_no || 'N/A'}</span></p>
-                    <p className="pi-meta-row"><span className="pi-meta-label">Address:</span><span className="pi-meta-value">{bill.customer?.cus_address || 'N/A'}</span></p>
-                    {bill.vehicle_no && <p className="pi-meta-row"><span className="pi-meta-label">Vehicle:</span><span className="pi-meta-value">{bill.vehicle_no}</span></p>}
-                    {bill.dc_no && <p className="pi-meta-row"><span className="pi-meta-label">DC No.:</span><span className="pi-meta-value">{bill.dc_no}</span></p>}
-                  </div>
-                  <div className="pi-meta-col pi-meta-right">
-                    <p className="pi-meta-row"><span className="pi-meta-label">Invoice No:</span><span className="pi-meta-value">#{bill.pur_id}</span></p>
-                    <p className="pi-meta-row"><span className="pi-meta-label">Date:</span><span className="pi-meta-value">{ctx.formatDatePK(bill?.created_at) || '—'}</span></p>
-                    <p className="pi-meta-row"><span className="pi-meta-label">Time:</span><span className="pi-meta-value">{ctx.formatTimePK(bill?.created_at) || '—'}</span></p>
-                    <p className="pi-meta-row"><span className="pi-meta-label">Bill Type:</span><span className="pi-meta-value">{bill.bill_type || 'PURCHASE'}</span></p>
-                    <p className="pi-meta-row"><span className="pi-meta-label">Created By:</span><span className="pi-meta-value">{createdBy}</span></p>
-                  </div>
-                </div>
+                <table className="pi-meta-table">
+                  <tbody>
+                    <tr>
+                      <td className="pi-meta-card" style={{ width: '58%' }}>
+                        <table className="pi-meta-inner">
+                          <tbody>
+                            <tr>
+                              <td className="pi-meta-lbl" style={{ width: '74px' }}>SUPPLIER:</td>
+                              <td className="pi-meta-val">{supplierName}{supplierUrdu}</td>
+                            </tr>
+                            <tr>
+                              <td className="pi-meta-lbl">PHONE:</td>
+                              <td className="pi-meta-val-normal">{supplierPhone}</td>
+                            </tr>
+                            <tr>
+                              <td className="pi-meta-lbl">ADDRESS:</td>
+                              <td className="pi-meta-val-normal">{supplierAddress}</td>
+                            </tr>
+                            <tr>
+                              <td className="pi-meta-lbl">VEHICLE:</td>
+                              <td className="pi-meta-val-normal">{vehicle}</td>
+                            </tr>
+                            <tr>
+                              <td className="pi-meta-lbl">CREATED BY:</td>
+                              <td className="pi-meta-val-normal">{createdBy}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </td>
+                      <td className="pi-meta-spacer" />
+                      <td className="pi-meta-card" style={{ width: '42%' }}>
+                        <table className="pi-meta-inner">
+                          <tbody>
+                            <tr>
+                              <td className="pi-meta-lbl" style={{ width: '62px' }}>PUR. NO.:</td>
+                              <td className="pi-meta-val">#{bill.pur_id ?? '—'}</td>
+                            </tr>
+                            <tr>
+                              <td className="pi-meta-lbl">DATE:</td>
+                              <td className="pi-meta-val-normal">{dateStr}{timeStr ? ` · ${timeStr}` : ''}</td>
+                            </tr>
+                            <tr>
+                              <td className="pi-meta-lbl">INV. NO.:</td>
+                              <td className="pi-meta-val-normal">{supplierInv}</td>
+                            </tr>
+                            <tr>
+                              <td className="pi-meta-lbl">DC NO.:</td>
+                              <td className="pi-meta-val-normal">{dcNo}</td>
+                            </tr>
+                            <tr>
+                              <td className="pi-meta-lbl">TYPE:</td>
+                              <td className="pi-meta-val-normal">{isReturn ? 'PURCHASE RETURN' : 'PURCHASE'}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               )}
+
               <ItemsTable
                 pageDetails={pageDetails}
                 startIndex={startIndex}

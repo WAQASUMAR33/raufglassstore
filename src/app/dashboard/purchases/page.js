@@ -94,6 +94,7 @@ import {
   Receipt as ReceiptIcon,
   Print as PrintIcon,
   PictureAsPdf as PdfIcon,
+  WhatsApp as WhatsAppIcon,
   ArrowBack as ArrowLeftIcon,
   ArrowForward as ArrowRightIcon,
   Close as CloseIcon,
@@ -1171,13 +1172,78 @@ function PurchasesPageContent() {
   const handleSendWhatsApp = async (bill, elementId = 'receipt-preview') => {
     try {
       setIsSendingWhatsApp(true);
-      const { shareViaWhatsAppDesktop, whatsAppSuccessMessage } = await import('@/lib/whatsapp-local');
-      const phone = bill?.supplier?.sup_phone_no || bill?.customer?.cus_phone_no;
-      const { opened } = await shareViaWhatsAppDesktop({
-        elementId,
-        phone,
+      const { captureElementToCanvas, formatWhatsAppPhone, resolveCustomerWhatsAppPhone } = await import('@/lib/whatsapp-local');
+      const rawPhone = bill?.supplier?.sup_phone_no || bill?.customer?.cus_phone_no || '';
+      let phone = formatWhatsAppPhone(rawPhone) || resolveCustomerWhatsAppPhone(bill?.customer);
+      if (!phone) {
+        const manual = window.prompt(
+          'Supplier phone is missing or invalid.\nEnter WhatsApp number (e.g. 0302-2133218):',
+          rawPhone && !/^0+$/.test(String(rawPhone).trim()) ? rawPhone : ''
+        );
+        if (!manual?.trim()) {
+          showSnackbar('WhatsApp cancelled — phone number required', 'info');
+          return;
+        }
+        phone = formatWhatsAppPhone(manual) || resolveCustomerWhatsAppPhone({ cus_phone_no: manual });
+        if (!phone) {
+          showSnackbar('Invalid phone number. Use format 03XX-XXXXXXX', 'error');
+          return;
+        }
+      }
+
+      const targetEl =
+        document.getElementById(elementId) ||
+        document.getElementById('purchase-invoice') ||
+        document.getElementById('receipt-preview');
+      if (!targetEl) {
+        showSnackbar('Could not find purchase receipt preview to capture image', 'error');
+        return;
+      }
+
+      showSnackbar('Capturing purchase receipt and sending via Green-API...', 'info');
+      const canvas = await captureElementToCanvas(targetEl);
+      if (!canvas) {
+        showSnackbar('Failed to capture receipt image', 'error');
+        return;
+      }
+
+      const base64Image = canvas.toDataURL('image/png');
+      const purNo = bill?.pur_id || bill?.sequentialId || '';
+      const supplierName = bill?.customer?.cus_name || '';
+      const netAmt = getInvoiceNet(bill);
+      const remDue = getInvoiceRemainingDue(bill);
+      const totalBal = getSupplierBalanceAfterBill(bill);
+      const caption = [
+        `Assalam-o-Alaikum, here is your Purchase Invoice #${purNo} from Zain Traders Mandi Bahauddin. Ph: 0302-2133218, 0347-7743218`,
+        supplierName ? `Supplier: ${supplierName}` : '',
+        `Grand Total: Rs. ${fmtAmt(netAmt)}`,
+        `Paid: Rs. ${fmtAmt(bill?.payment || 0)}`,
+        `Remaining Due: Rs. ${fmtAmt(remDue)}`,
+        `Total Balance: Rs. ${fmtAmt(totalBal)}`,
+      ].filter(Boolean).join('\n');
+
+      const res = await fetch('/api/whatsapp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone,
+          image: base64Image,
+          caption,
+          bill_no: purNo,
+          customer_name: supplierName,
+          total_amount: netAmt,
+          payment: bill?.payment || 0,
+          bill_balance: remDue,
+          total_balance: totalBal,
+        }),
       });
-      showSnackbar(`✅ ${whatsAppSuccessMessage(opened)}`, 'success');
+
+      const resData = await res.json();
+      if (res.ok && resData.success) {
+        showSnackbar(`📲 Purchase Invoice #${purNo} sent via Green-API to ${phone}!`, 'success');
+      } else {
+        showSnackbar(`❌ Green-API error: ${resData?.error || 'Failed to send WhatsApp message'}`, 'error');
+      }
     } catch (err) {
       showSnackbar(`❌ WhatsApp error: ${err.message}`, 'error');
     } finally {
@@ -6381,15 +6447,38 @@ function PurchasesPageContent() {
       </Dialog>
 
       {/* View Purchase Details Dialog */}
-      <Dialog open={viewDialogOpen} onClose={handleCloseViewDialog} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 2, boxShadow: 3 } }}>
-        <DialogTitle sx={{ bgcolor: 'primary.main', color: 'white', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: 2 }}>
-          <ReceiptIcon />
-          Purchase Receipt - #{viewingPurchase?.sequentialId || viewingPurchase?.pur_id}
+      <Dialog open={viewDialogOpen} onClose={handleCloseViewDialog} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 2.5, boxShadow: 4, overflow: 'hidden' } }}>
+        <DialogTitle sx={{ bgcolor: '#1e3a8a', color: 'white', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between', py: 1.5, px: 2.5 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+            <ReceiptIcon />
+            <Box>
+              <Typography variant="subtitle1" sx={{ fontWeight: 800, lineHeight: 1.2 }}>
+                Purchase Invoice #{viewingPurchase?.pur_id || viewingPurchase?.sequentialId}
+              </Typography>
+              <Typography variant="caption" sx={{ opacity: 0.85 }}>
+                {viewingPurchase?.customer?.cus_name || 'Supplier'}
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton onClick={handleCloseViewDialog} size="small" sx={{ color: 'white' }}>
+            <CloseIcon />
+          </IconButton>
         </DialogTitle>
 
-        <DialogContent sx={{ p: 2, bgcolor: '#f5f5f5', maxHeight: '80vh', overflow: 'auto' }}>
+        <DialogContent sx={{ p: { xs: 1.5, sm: 2.5 }, bgcolor: '#f1f5f9', maxHeight: '78vh', overflow: 'auto' }}>
           {viewingPurchase && (
-            <Box id="purchase-invoice" sx={{ width: '100%', maxWidth: PURCHASE_INVOICE_PREVIEW_MAX_WIDTH, mx: 'auto', bgcolor: 'white', p: 3, mt: 2 }}>
+            <Box
+              id="purchase-invoice"
+              sx={{
+                width: '100%',
+                maxWidth: PURCHASE_INVOICE_PREVIEW_MAX_WIDTH,
+                mx: 'auto',
+                bgcolor: '#ffffff',
+                p: { xs: 2, sm: 2.5 },
+                borderRadius: 1.5,
+                boxShadow: '0 2px 12px rgba(15,23,42,0.08)',
+              }}
+            >
               <PurchaseInvoiceA4Document bill={viewingPurchase} ctx={purchasePrintCtx} />
             </Box>
           )}
@@ -6441,18 +6530,42 @@ function PurchasesPageContent() {
           }
         `}</style>
 
-        <DialogActions sx={{ p: 2, borderTop: 1, borderColor: 'divider', bgcolor: '#f5f5f5' }}>
-          <Button onClick={handleCloseViewDialog} sx={{ textTransform: 'none' }}>Close</Button>
+        <DialogActions sx={{ px: 2.5, py: 1.75, borderTop: '1px solid #e2e8f0', bgcolor: '#f8fafc', flexWrap: 'wrap', gap: 1 }}>
+          <Button onClick={handleCloseViewDialog} sx={{ textTransform: 'none', color: '#64748b', fontWeight: 600 }}>Close</Button>
           <Button
+            variant="contained"
+            startIcon={isSendingWhatsApp ? <CircularProgress size={16} sx={{ color: 'white' }} /> : <WhatsAppIcon />}
+            onClick={() => handleSendWhatsApp(viewingPurchase, 'purchase-invoice')}
+            disabled={!viewingPurchase || isSendingWhatsApp}
+            sx={{ textTransform: 'none', bgcolor: '#25D366', '&:hover': { bgcolor: '#1ebe5d' }, color: 'white', fontWeight: 700 }}
+          >
+            {isSendingWhatsApp ? 'Sending...' : 'WhatsApp'}
+          </Button>
+          <Button
+            variant="outlined"
             startIcon={isDownloadingPurchasePdf ? <CircularProgress size={16} /> : <PdfIcon />}
             onClick={() => handleDownloadPurchasePdf(viewingPurchase)}
             disabled={!viewingPurchase || isDownloadingPurchasePdf}
-            sx={{ textTransform: 'none' }}
+            sx={{ textTransform: 'none', fontWeight: 600, borderColor: '#cbd5e1', color: '#1e293b' }}
           >
-            {isDownloadingPurchasePdf ? 'PDF…' : 'Download PDF'}
+            {isDownloadingPurchasePdf ? 'PDF…' : 'PDF Report'}
           </Button>
-          <Button startIcon={<PrintIcon />} onClick={() => handlePrintViewReceipt(PURCHASE_SHEET_PRINT_MODE)} sx={{ textTransform: 'none' }}>Print A5</Button>
-          <Button startIcon={<PrintIcon />} onClick={() => handlePrintViewReceipt('THERMAL')} sx={{ textTransform: 'none' }}>Print Thermal</Button>
+          <Button
+            variant="contained"
+            startIcon={<PrintIcon />}
+            onClick={() => handlePrintViewReceipt(PURCHASE_SHEET_PRINT_MODE)}
+            sx={{ textTransform: 'none', bgcolor: '#1e40af', '&:hover': { bgcolor: '#1e3a8a' }, fontWeight: 700 }}
+          >
+            Print A5
+          </Button>
+          <Button
+            variant="outlined"
+            startIcon={<PrintIcon />}
+            onClick={() => handlePrintViewReceipt('THERMAL')}
+            sx={{ textTransform: 'none', fontWeight: 600 }}
+          >
+            Print Thermal
+          </Button>
         </DialogActions>
       </Dialog>
 
@@ -6743,9 +6856,20 @@ function PurchasesPageContent() {
           Purchase Receipt Preview
         </DialogTitle>
 
-        <DialogContent sx={{ p: 2, bgcolor: '#f5f5f5', maxHeight: '80vh', overflow: 'auto' }}>
+        <DialogContent sx={{ p: { xs: 1.5, sm: 2.5 }, bgcolor: '#f1f5f9', maxHeight: '78vh', overflow: 'auto' }}>
           {currentBillData && (
-            <Box id="receipt-preview" className="thermal-receipt" sx={{ width: '100%', maxWidth: PURCHASE_INVOICE_PREVIEW_MAX_WIDTH, mx: 'auto', bgcolor: 'white', p: 3, mt: 2 }}>
+            <Box
+              id="receipt-preview"
+              sx={{
+                width: '100%',
+                maxWidth: PURCHASE_INVOICE_PREVIEW_MAX_WIDTH,
+                mx: 'auto',
+                bgcolor: '#ffffff',
+                p: { xs: 2, sm: 2.5 },
+                borderRadius: 1.5,
+                boxShadow: '0 2px 12px rgba(15,23,42,0.08)',
+              }}
+            >
               <PurchaseInvoiceA4Document bill={currentBillData} ctx={purchasePrintCtx} />
             </Box>
           )}
@@ -6800,41 +6924,45 @@ function PurchasesPageContent() {
           }
         `}</style>
 
-        <DialogActions sx={{ p: 2, borderTop: 1, borderColor: 'divider', bgcolor: '#f5f5f5' }} className="no-print">
+        <DialogActions sx={{ px: 2.5, py: 1.75, borderTop: '1px solid #e2e8f0', bgcolor: '#f8fafc', flexWrap: 'wrap', gap: 1 }} className="no-print">
           <Button
             onClick={() => setReceiptDialogOpen(false)}
-            sx={{ textTransform: 'none' }}
+            sx={{ textTransform: 'none', color: '#64748b', fontWeight: 600 }}
           >
             Close
           </Button>
           <Button
+            variant="contained"
+            startIcon={isSendingWhatsApp ? <CircularProgress size={16} sx={{ color: 'white' }} /> : <WhatsAppIcon />}
             onClick={() => handleSendWhatsApp(currentBillData, 'receipt-preview')}
-            disabled={isSendingWhatsApp || !currentBillData?.customer?.cus_phone_no}
-            title={!currentBillData?.customer?.cus_phone_no ? 'No phone number on file' : 'Send receipt via WhatsApp'}
-            sx={{ textTransform: 'none' }}
+            disabled={isSendingWhatsApp}
+            title="Send purchase invoice via Green-API WhatsApp"
+            sx={{ textTransform: 'none', bgcolor: '#25D366', '&:hover': { bgcolor: '#1ebe5d' }, color: 'white', fontWeight: 700 }}
           >
-            {isSendingWhatsApp ? <CircularProgress size={16} sx={{ mr: 1 }} /> : null}
-            {isSendingWhatsApp ? 'Sending...' : '📲 WhatsApp'}
+            {isSendingWhatsApp ? 'Sending...' : 'WhatsApp'}
           </Button>
           <Button
+            variant="outlined"
             startIcon={isDownloadingPurchasePdf ? <CircularProgress size={16} /> : <PdfIcon />}
             onClick={() => handleDownloadPurchasePdf(currentBillData)}
             disabled={!currentBillData || isDownloadingPurchasePdf}
-            sx={{ textTransform: 'none' }}
+            sx={{ textTransform: 'none', fontWeight: 600, borderColor: '#cbd5e1', color: '#1e293b' }}
           >
-            {isDownloadingPurchasePdf ? 'PDF…' : 'Download PDF'}
+            {isDownloadingPurchasePdf ? 'PDF…' : 'PDF Report'}
           </Button>
           <Button
+            variant="contained"
             startIcon={<PrintIcon />}
             onClick={() => handlePrintReceipt(PURCHASE_SHEET_PRINT_MODE, true)}
-            sx={{ textTransform: 'none' }}
+            sx={{ textTransform: 'none', bgcolor: '#1e40af', '&:hover': { bgcolor: '#1e3a8a' }, fontWeight: 700 }}
           >
             Print A5
           </Button>
           <Button
+            variant="outlined"
             startIcon={<PrintIcon />}
             onClick={() => handlePrintReceipt('THERMAL', true)}
-            sx={{ textTransform: 'none' }}
+            sx={{ textTransform: 'none', fontWeight: 600 }}
           >
             Print Thermal
           </Button>
