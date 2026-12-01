@@ -59,36 +59,78 @@ export async function captureElementToCanvas(sourceEl) {
   if (!sourceEl) return null;
 
   const html2canvas = (await import('html2canvas')).default;
-  const w = Math.max(sourceEl.scrollWidth || 0, sourceEl.offsetWidth || 0, 800);
-  const h = Math.max(sourceEl.scrollHeight || 0, sourceEl.offsetHeight || 0, 200);
+
+  // Ensure fonts are settled before measuring text metrics
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await Promise.race([
+      document.fonts.ready,
+      new Promise((r) => setTimeout(r, 300)),
+    ]);
+  }
 
   const clone = sourceEl.cloneNode(true);
   clone.removeAttribute('id');
+
+  // Remove screen-only controls (e.g. sticker label print buttons) from captured receipt
+  clone.querySelectorAll('.no-print').forEach((el) => el.remove());
+
+  const commercialReceipt = clone.matches?.('[data-commercial-invoice-receipt]')
+    ? clone
+    : clone.querySelector?.('[data-commercial-invoice-receipt]');
+
+  let captureWidth;
+  if (commercialReceipt) {
+    const copyType = String(commercialReceipt.getAttribute('data-copy-type') || 'CUSTOMER').toUpperCase();
+    captureWidth = copyType === 'OFFICE' ? 760 : 660;
+    Object.assign(commercialReceipt.style, {
+      width: '100%',
+      maxWidth: '100%',
+      margin: '0',
+      padding: '4px',
+      boxSizing: 'border-box',
+    });
+  } else {
+    captureWidth = Math.max(sourceEl.scrollWidth || 0, sourceEl.offsetWidth || 0, 800);
+  }
+
+  const minH = Math.max(sourceEl.scrollHeight || 0, sourceEl.offsetHeight || 0, 200);
+
   Object.assign(clone.style, {
     position: 'fixed',
     left: '0',
     top: '0',
     zIndex: '2147483647',
-    width: `${w}px`,
-    minHeight: `${h}px`,
+    width: `${captureWidth}px`,
+    minHeight: `${minH}px`,
+    height: 'auto',
     backgroundColor: '#ffffff',
     boxSizing: 'border-box',
-    padding: '24px',
+    padding: commercialReceipt ? '18px 20px' : '24px',
+    overflow: 'visible',
   });
+
+  // Guard against Tailwind Preflight img { display: block } breaking html2canvas FontMetrics baseline probe
+  const metricsFixStyle = document.createElement('style');
+  metricsFixStyle.textContent =
+    'img[width="1"][height="1"], img[src^="data:image/gif;base64,R0lGODlhAQAB"] { display: inline !important; }';
+  document.head.appendChild(metricsFixStyle);
 
   document.body.appendChild(clone);
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
   try {
     await new Promise((r) => setTimeout(r, 80));
+    const finalHeight = Math.max(clone.scrollHeight, clone.offsetHeight, 200);
     return await html2canvas(clone, {
       scale: 2,
       useCORS: true,
       backgroundColor: '#ffffff',
       logging: false,
-      width: w,
-      height: Math.max(clone.scrollHeight, h),
+      width: captureWidth,
+      height: finalHeight,
+      windowWidth: Math.max(captureWidth + 40, window.innerWidth),
       onclone: (doc) => {
+        doc.querySelectorAll('.no-print').forEach((el) => el.remove());
         doc.querySelectorAll('.invoice-store-phone').forEach((el) => {
           el.style.visibility = 'visible';
           el.style.display = 'block';
@@ -102,6 +144,7 @@ export async function captureElementToCanvas(sourceEl) {
     });
   } finally {
     if (clone.parentNode) clone.parentNode.removeChild(clone);
+    if (metricsFixStyle.parentNode) metricsFixStyle.parentNode.removeChild(metricsFixStyle);
   }
 }
 

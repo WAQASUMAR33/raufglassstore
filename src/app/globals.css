@@ -868,3 +868,9 @@ input[type="number"]::placeholder,
 #payment-receipt-preview .remaining-balance-bar * {
   color: #ffffff !important;
 }
+
+/* Fix html2canvas FontMetrics baseline shift caused by Tailwind Preflight (img { display: block }) */
+img[width="1"][height="1"],
+img[src^="data:image/gif;base64,R0lGODlhAQAB"] {
+  display: inline !important;
+}

@@ -119,6 +119,9 @@ export async function downloadReceiptPdf({
       useCORS: true,
       logging: false,
       backgroundColor: '#ffffff',
+      onclone: (doc) => {
+        doc.querySelectorAll('.no-print').forEach((el) => el.remove());
+      },
     });
 
     const imgData = canvas.toDataURL('image/png');

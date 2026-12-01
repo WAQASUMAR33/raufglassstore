@@ -388,6 +388,8 @@ export default function CommercialInvoiceReceipt({
 
   return (
     <Box
+      data-commercial-invoice-receipt="true"
+      data-copy-type={copy}
       style={{
         width: '100%',
         maxWidth: '140mm',
@@ -470,14 +472,16 @@ export default function CommercialInvoiceReceipt({
                 <span
                   style={{
                     display: 'inline-block',
-                    padding: '2px 8px',
+                    padding: '3px 9px',
                     borderRadius: '3px',
                     fontSize: '0.62rem',
                     fontWeight: 800,
+                    lineHeight: 1.25,
                     letterSpacing: '0.06em',
                     textTransform: 'uppercase',
                     backgroundColor: copyBadgeBg,
                     color: '#ffffff',
+                    verticalAlign: 'middle',
                     WebkitPrintColorAdjust: 'exact',
                     printColorAdjust: 'exact',
                   }}
@@ -572,9 +576,9 @@ export default function CommercialInvoiceReceipt({
             width: '100%',
             borderCollapse: 'collapse',
             border: '1px solid #000000',
-            fontSize: '0.7rem',
+            fontSize: '0.72rem',
             textAlign: 'left',
-            lineHeight: 1.2,
+            lineHeight: 1.3,
           }}
         >
           <thead>
@@ -584,11 +588,12 @@ export default function CommercialInvoiceReceipt({
               <th
                 style={{
                   border: '1px solid #000000',
-                  padding: '3px 2px',
+                  padding: '5px 3px',
                   fontWeight: 700,
                   textAlign: 'center',
+                  verticalAlign: 'middle',
                   fontSize: '0.68rem',
-                  width: copy === 'OFFICE' ? '4%' : copy === 'CUSTOMER' ? '5%' : '5%',
+                  width: copy === 'OFFICE' ? '4%' : copy === 'CUSTOMER' ? '6%' : '6%',
                 }}
               >
                 #
@@ -598,10 +603,11 @@ export default function CommercialInvoiceReceipt({
               <th
                 style={{
                   border: '1px solid #000000',
-                  padding: '3px 4px',
+                  padding: '5px 5px',
                   fontWeight: 700,
+                  verticalAlign: 'middle',
                   fontSize: '0.68rem',
-                  width: copy === 'OFFICE' ? '21%' : copy === 'CUSTOMER' ? '29%' : '24%',
+                  width: copy === 'OFFICE' ? '21%' : copy === 'CUSTOMER' ? '28%' : '24%',
                 }}
               >
                 Item Name
@@ -611,10 +617,11 @@ export default function CommercialInvoiceReceipt({
               <th
                 style={{
                   border: '1px solid #000000',
-                  padding: '3px 4px',
+                  padding: '5px 5px',
                   fontWeight: 700,
+                  verticalAlign: 'middle',
                   fontSize: '0.68rem',
-                  width: copy === 'OFFICE' ? '17%' : copy === 'CUSTOMER' ? '24%' : '28%',
+                  width: copy === 'OFFICE' ? '17%' : copy === 'CUSTOMER' ? '22%' : '27%',
                 }}
               >
                 Job Description
@@ -624,26 +631,28 @@ export default function CommercialInvoiceReceipt({
               <th
                 style={{
                   border: '1px solid #000000',
-                  padding: '3px 3px',
+                  padding: '5px 4px',
                   fontWeight: 700,
                   textAlign: 'center',
+                  verticalAlign: 'middle',
                   fontSize: '0.68rem',
-                  width: copy === 'OFFICE' ? '14%' : copy === 'CUSTOMER' ? '18%' : '33%',
+                  width: copy === 'OFFICE' ? '14%' : copy === 'CUSTOMER' ? '20%' : '33%',
                 }}
               >
                 Actual Size
-                <span style={{ display: 'block', fontSize: '0.55rem', fontWeight: 500, color: '#475569' }}>(W × H)</span>
+                <span style={{ display: 'block', fontSize: '0.56rem', fontWeight: 500, color: '#475569', lineHeight: 1.2 }}>(W × H)</span>
               </th>
 
               {/* Number of Pieces (pcs) */}
               <th
                 style={{
                   border: '1px solid #000000',
-                  padding: '3px 2px',
+                  padding: '5px 3px',
                   fontWeight: 700,
                   textAlign: 'center',
+                  verticalAlign: 'middle',
                   fontSize: '0.68rem',
-                  width: copy === 'OFFICE' ? '5%' : copy === 'CUSTOMER' ? '7%' : '10%',
+                  width: copy === 'OFFICE' ? '5%' : copy === 'CUSTOMER' ? '8%' : '10%',
                 }}
               >
                 Pcs
@@ -654,15 +663,16 @@ export default function CommercialInvoiceReceipt({
                 <th
                   style={{
                     border: '1px solid #000000',
-                    padding: '3px 3px',
+                    padding: '5px 3px',
                     fontWeight: 700,
                     textAlign: 'center',
+                    verticalAlign: 'middle',
                     fontSize: '0.68rem',
                     width: '14%',
                   }}
                 >
                   Standard
-                  <span style={{ display: 'block', fontSize: '0.55rem', fontWeight: 500, color: '#475569' }}>(W × H)</span>
+                  <span style={{ display: 'block', fontSize: '0.56rem', fontWeight: 500, color: '#475569', lineHeight: 1.2 }}>(W × H)</span>
                 </th>
               )}
 
@@ -671,15 +681,16 @@ export default function CommercialInvoiceReceipt({
                 <th
                   style={{
                     border: '1px solid #000000',
-                    padding: '3px 3px',
+                    padding: '5px 3px',
                     fontWeight: 700,
                     textAlign: 'right',
+                    verticalAlign: 'middle',
                     fontSize: '0.68rem',
                     width: '8%',
                   }}
                 >
                   Qty
-                  <span style={{ display: 'block', fontSize: '0.55rem', fontWeight: 500, color: '#475569' }}>SqFt</span>
+                  <span style={{ display: 'block', fontSize: '0.56rem', fontWeight: 500, color: '#475569', lineHeight: 1.2 }}>SqFt</span>
                 </th>
               )}
 
@@ -688,9 +699,10 @@ export default function CommercialInvoiceReceipt({
                 <th
                   style={{
                     border: '1px solid #000000',
-                    padding: '3px 3px',
+                    padding: '5px 3px',
                     fontWeight: 700,
                     textAlign: 'right',
+                    verticalAlign: 'middle',
                     fontSize: '0.68rem',
                     width: '8%',
                   }}
@@ -704,11 +716,12 @@ export default function CommercialInvoiceReceipt({
                 <th
                   style={{
                     border: '1px solid #000000',
-                    padding: '3px 4px',
+                    padding: '5px 5px',
                     fontWeight: 700,
                     textAlign: 'right',
+                    verticalAlign: 'middle',
                     fontSize: '0.68rem',
-                    width: copy === 'OFFICE' ? '9%' : '14%',
+                    width: copy === 'OFFICE' ? '9%' : '16%',
                   }}
                 >
                   Value
@@ -738,8 +751,9 @@ export default function CommercialInvoiceReceipt({
                         <td
                           style={{
                             border: '1px solid #000000',
-                            padding: '2.5px 2px',
+                            padding: '4px 3px',
                             textAlign: 'center',
+                            verticalAlign: 'middle',
                             fontWeight: 600,
                             fontSize: '0.68rem',
                             color: '#000',
@@ -787,7 +801,8 @@ export default function CommercialInvoiceReceipt({
                         <td
                           style={{
                             border: '1px solid #000000',
-                            padding: '2.5px 4px',
+                            padding: '4px 5px',
+                            verticalAlign: 'middle',
                             fontWeight: 400,
                             color: '#000',
                           }}
@@ -795,10 +810,10 @@ export default function CommercialInvoiceReceipt({
                           {itemIdxInGroup === 0 ? (
                             <span style={{ fontWeight: 600, fontSize: '0.72rem' }}>{item.itemName}</span>
                           ) : (
-                            <div style={{ textAlign: 'center', color: '#64748b', fontWeight: 700, fontSize: '0.85rem', lineHeight: 1 }}>"</div>
+                            <div style={{ textAlign: 'center', color: '#64748b', fontWeight: 700, fontSize: '0.85rem', lineHeight: 1.1 }}>"</div>
                           )}
                           {item.addons && item.addons.length > 0 && (
-                            <div style={{ fontSize: '0.62rem', color: '#15803d', fontWeight: 600, marginTop: '1px', lineHeight: 1.15 }}>
+                            <div style={{ fontSize: '0.62rem', color: '#15803d', fontWeight: 600, marginTop: '2px', lineHeight: 1.2 }}>
                               {item.addons.map(a => `${a.name}${copy === 'OFFICE' && a.rate ? ` (${fmtAmt(a.rate)})` : ''}`).join(', ')}
                             </div>
                           )}
@@ -808,11 +823,12 @@ export default function CommercialInvoiceReceipt({
                         <td
                           style={{
                             border: '1px solid #000000',
-                            padding: '2.5px 4px',
+                            padding: '4px 5px',
+                            verticalAlign: 'middle',
                             color: '#333',
                             fontWeight: 400,
                             fontSize: '0.68rem',
-                            lineHeight: 1.15,
+                            lineHeight: 1.25,
                           }}
                         >
                           {item.jobDesc}
@@ -822,8 +838,9 @@ export default function CommercialInvoiceReceipt({
                         <td
                           style={{
                             border: '1px solid #000000',
-                            padding: '2.5px 2px',
+                            padding: '4px 3px',
                             textAlign: 'center',
+                            verticalAlign: 'middle',
                             fontWeight: copy === 'CUTTER' ? 700 : 500,
                             fontSize: copy === 'CUTTER' ? '0.74rem' : '0.68rem',
                             whiteSpace: 'nowrap',
@@ -836,8 +853,9 @@ export default function CommercialInvoiceReceipt({
                         <td
                           style={{
                             border: '1px solid #000000',
-                            padding: '2.5px 2px',
+                            padding: '4px 3px',
                             textAlign: 'center',
+                            verticalAlign: 'middle',
                             fontWeight: 600,
                             fontSize: '0.72rem',
                           }}
@@ -850,8 +868,9 @@ export default function CommercialInvoiceReceipt({
                           <td
                             style={{
                               border: '1px solid #000000',
-                              padding: '2.5px 2px',
+                              padding: '4px 3px',
                               textAlign: 'center',
+                              verticalAlign: 'middle',
                               fontWeight: 500,
                               fontSize: '0.68rem',
                               whiteSpace: 'nowrap',
@@ -866,8 +885,9 @@ export default function CommercialInvoiceReceipt({
                           <td
                             style={{
                               border: '1px solid #000000',
-                              padding: '2.5px 3px',
+                              padding: '4px 4px',
                               textAlign: 'right',
+                              verticalAlign: 'middle',
                               fontWeight: 400,
                               fontSize: '0.68rem',
                             }}
@@ -881,8 +901,9 @@ export default function CommercialInvoiceReceipt({
                           <td
                             style={{
                               border: '1px solid #000000',
-                              padding: '2.5px 3px',
+                              padding: '4px 4px',
                               textAlign: 'right',
+                              verticalAlign: 'middle',
                               fontWeight: 400,
                               fontSize: '0.68rem',
                             }}
@@ -896,8 +917,9 @@ export default function CommercialInvoiceReceipt({
                           <td
                             style={{
                               border: '1px solid #000000',
-                              padding: '2.5px 4px',
+                              padding: '4px 5px',
                               textAlign: 'center',
+                              verticalAlign: 'middle',
                               color: '#64748b',
                               fontSize: '0.72rem',
                             }}
@@ -915,8 +937,9 @@ export default function CommercialInvoiceReceipt({
                       colSpan={4}
                       style={{
                         border: '1px solid #000000',
-                        padding: '2px 4px',
+                        padding: '4px 6px',
                         textAlign: 'right',
+                        verticalAlign: 'middle',
                         fontWeight: 700,
                         fontSize: '0.68rem',
                         color: '#1e293b',
@@ -927,8 +950,9 @@ export default function CommercialInvoiceReceipt({
                     <td
                       style={{
                         border: '1px solid #000000',
-                        padding: '2px 2px',
+                        padding: '4px 3px',
                         textAlign: 'center',
+                        verticalAlign: 'middle',
                         fontWeight: 700,
                         fontSize: '0.7rem',
                         color: '#000000',
@@ -941,8 +965,9 @@ export default function CommercialInvoiceReceipt({
                         <td
                           style={{
                             border: '1px solid #000000',
-                            padding: '2px 2px',
+                            padding: '4px 3px',
                             textAlign: 'center',
+                            verticalAlign: 'middle',
                             color: '#64748b',
                             fontSize: '0.65rem',
                           }}
@@ -952,8 +977,9 @@ export default function CommercialInvoiceReceipt({
                         <td
                           style={{
                             border: '1px solid #000000',
-                            padding: '2px 3px',
+                            padding: '4px 4px',
                             textAlign: 'right',
+                            verticalAlign: 'middle',
                             fontWeight: 700,
                             fontSize: '0.68rem',
                           }}
@@ -963,8 +989,9 @@ export default function CommercialInvoiceReceipt({
                         <td
                           style={{
                             border: '1px solid #000000',
-                            padding: '2px 3px',
+                            padding: '4px 4px',
                             textAlign: 'right',
+                            verticalAlign: 'middle',
                             color: '#64748b',
                           }}
                         >
@@ -976,11 +1003,13 @@ export default function CommercialInvoiceReceipt({
                       <td
                         style={{
                           border: '1px solid #000000',
-                          padding: '2px 4px',
+                          padding: '4px 5px',
                           textAlign: 'right',
+                          verticalAlign: 'middle',
                           fontWeight: 700,
-                          fontSize: '0.68rem',
+                          fontSize: '0.7rem',
                           color: '#000000',
+                          whiteSpace: 'nowrap',
                         }}
                       >
                         {fmtAmt(group.totalAmount)}
@@ -1088,95 +1117,96 @@ export default function CommercialInvoiceReceipt({
                       width: '100%',
                       borderCollapse: 'collapse',
                       fontSize: '0.68rem',
+                      lineHeight: 1.3,
                     }}
                   >
                     <tbody>
                       {/* Discount */}
                       <tr>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>Discount:</td>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(discount)}</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Discount:</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(discount)}</td>
                       </tr>
 
                       {/* Delivery / Carriage */}
                       <tr>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>Loader / Delivery:</td>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(carriage)}</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Loader / Delivery:</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(carriage)}</td>
                       </tr>
 
                       {/* Additional charges (Fitter, Labour, Cutter, Hardware) */}
                       <tr>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>Fitter Amount:</td>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(fittingCharges)}</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Fitter Amount:</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(fittingCharges)}</td>
                       </tr>
                       <tr>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>Labour:</td>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(labourCharges)}</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Labour:</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(labourCharges)}</td>
                       </tr>
                       {cutterCharges > 0 && (
                         <tr>
-                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>Cutter Amount:</td>
-                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(cutterCharges)}</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Cutter Amount:</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(cutterCharges)}</td>
                         </tr>
                       )}
                       <tr>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>Hardware Amount:</td>
-                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(hardwareCharges)}</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Hardware Amount:</td>
+                        <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(hardwareCharges)}</td>
                       </tr>
 
                       <tr style={{ backgroundColor: '#f8fafc' }}>
-                        <td style={{ borderBottom: '1px solid #000000', padding: '3px 5px', fontWeight: 700, fontSize: '0.72rem' }}>Bill Value:</td>
-                        <td style={{ borderBottom: '1px solid #000000', padding: '3px 5px', textAlign: 'right', fontWeight: 700, fontSize: '0.72rem' }}>{fmtAmt(billValue)}</td>
+                        <td style={{ borderBottom: '1px solid #000000', padding: '4px 6px', fontWeight: 700, fontSize: '0.72rem', verticalAlign: 'middle' }}>Bill Value:</td>
+                        <td style={{ borderBottom: '1px solid #000000', padding: '4px 6px', textAlign: 'right', fontWeight: 700, fontSize: '0.72rem', verticalAlign: 'middle' }}>{fmtAmt(billValue)}</td>
                       </tr>
 
                       {/* Payment Details */}
                       {bankPayment > 0 && cashPayment > 0 ? (
                         <>
                           <tr>
-                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>Cash Received:</td>
-                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(cashPayment)}</td>
+                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Cash Received:</td>
+                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(cashPayment)}</td>
                           </tr>
                           <tr>
-                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>
+                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>
                               Bank Payment{bankTitle ? ` (${bankTitle})` : ''}:
                             </td>
-                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(bankPayment)}</td>
+                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(bankPayment)}</td>
                           </tr>
                         </>
                       ) : bankPayment > 0 ? (
                         <tr>
-                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>
                             Bank Payment{bankTitle ? ` (${bankTitle})` : ''}:
                           </td>
-                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(bankPayment)}</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(bankPayment)}</td>
                         </tr>
                       ) : (
                         <tr>
-                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>Cash Received:</td>
-                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(cashPayment)}</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Cash Received:</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(cashPayment)}</td>
                         </tr>
                       )}
                       {advancePayment > 0 && (
                         <tr>
-                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600 }}>Advance Payment:</td>
-                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400 }}>{fmtAmt(advancePayment)}</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, verticalAlign: 'middle' }}>Advance Payment:</td>
+                          <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, verticalAlign: 'middle' }}>{fmtAmt(advancePayment)}</td>
                         </tr>
                       )}
 
                       <tr style={{ backgroundColor: '#f1f5f9' }}>
-                        <td style={{ borderBottom: hasPrevBal ? '1px solid #cbd5e1' : 'none', padding: '3px 5px', fontWeight: 700, fontSize: '0.74rem' }}>Balance:</td>
-                        <td style={{ borderBottom: hasPrevBal ? '1px solid #cbd5e1' : 'none', padding: '3px 5px', textAlign: 'right', fontWeight: 700, fontSize: '0.74rem', color: balance > 0 ? '#b91c1c' : '#15803d' }}>
+                        <td style={{ borderBottom: hasPrevBal ? '1px solid #cbd5e1' : 'none', padding: '4px 6px', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle' }}>Balance:</td>
+                        <td style={{ borderBottom: hasPrevBal ? '1px solid #cbd5e1' : 'none', padding: '4px 6px', textAlign: 'right', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle', color: balance > 0 ? '#b91c1c' : '#15803d' }}>
                           {fmtAmt(balance)}
                         </td>
                       </tr>
                       {hasPrevBal && (
                         <>
                           <tr>
-                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', fontWeight: 600, color: '#64748b' }}>Prev. Balance:</td>
-                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '2px 5px', textAlign: 'right', fontWeight: 400, color: '#64748b' }}>{fmtAmt(prevBal)}</td>
+                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', fontWeight: 600, color: '#64748b', verticalAlign: 'middle' }}>Prev. Balance:</td>
+                            <td style={{ borderBottom: '1px solid #cbd5e1', padding: '3px 6px', textAlign: 'right', fontWeight: 400, color: '#64748b', verticalAlign: 'middle' }}>{fmtAmt(prevBal)}</td>
                           </tr>
                           <tr style={{ backgroundColor: '#f8fafc' }}>
-                            <td style={{ padding: '3px 5px', fontWeight: 700, fontSize: '0.74rem' }}>Total Balance:</td>
-                            <td style={{ padding: '3px 5px', textAlign: 'right', fontWeight: 700, fontSize: '0.74rem', color: totalBalance !== 0 ? '#b91c1c' : '#15803d' }}>
+                            <td style={{ padding: '4px 6px', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle' }}>Total Balance:</td>
+                            <td style={{ padding: '4px 6px', textAlign: 'right', fontWeight: 700, fontSize: '0.74rem', verticalAlign: 'middle', color: totalBalance !== 0 ? '#b91c1c' : '#15803d' }}>
                               {fmtAmt(totalBalance)}
                             </td>
                           </tr>
