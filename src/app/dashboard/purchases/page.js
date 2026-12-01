@@ -25,7 +25,7 @@ import {
   filterProductDropdown,
   createUniversalFilter,
 } from '@/lib/dropdown-search';
-const PURCHASE_INVOICE_PREVIEW_MAX_WIDTH = '148mm';
+const PURCHASE_INVOICE_PREVIEW_MAX_WIDTH = '175mm';
 
 // Material-UI imports
 import {
@@ -228,8 +228,13 @@ function filterPurchaseBankAccounts(options, { inputValue }) {
 function slimPurchaseDetailsForApi(details) {
   return (details || []).map((d) => ({
     pro_id: d.pro_id,
+    width: d.width ?? '',
+    height: d.height ?? '',
+    pcs: d.pcs ?? '',
     qnty: d.qnty ?? d.quantity,
     unit: d.unit,
+    base_rate: d.base_rate ?? d.original_crate ?? '',
+    original_crate: d.original_crate ?? d.base_rate ?? '',
     unit_rate: d.unit_rate ?? d.rate,
     prate: d.prate,
     crate: d.crate,

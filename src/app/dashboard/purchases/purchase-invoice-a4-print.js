@@ -104,31 +104,63 @@ function lineTitle(detail) {
   return detail?.product?.pro_title || detail?.pro_title || 'N/A';
 }
 
-function lineSubText(detail) {
-  const parts = [];
-  const w = detail?.width;
-  const h = detail?.height;
-  const pcs = detail?.pcs;
-  if (w && h) {
-    parts.push(`${w}" × ${h}"${pcs ? ` (${pcs} pcs)` : ''}`);
-  }
-  if (detail?.comments && String(detail.comments).trim()) {
-    parts.push(String(detail.comments).trim());
-  }
-  return parts.join(' · ');
+function formatDim(val) {
+  if (val === undefined || val === null || val === '') return '';
+  const n = parseFloat(val);
+  if (isNaN(n)) return String(val).trim();
+  if (n % 1 === 0) return n.toString();
+  return parseFloat(n.toFixed(2)).toString();
+}
+
+function lineSize(detail) {
+  const dw = formatDim(detail?.width);
+  const dh = formatDim(detail?.height);
+  if (!dw && !dh) return '—';
+  if (dw && dh) return `${dw}" × ${dh}"`;
+  return `${dw || dh}"`;
+}
+
+function linePcs(detail) {
+  const p = parseInt(detail?.pcs, 10);
+  return Number.isFinite(p) && p > 0 ? String(p) : '—';
+}
+
+function lineComments(detail) {
+  return detail?.comments && String(detail.comments).trim() ? String(detail.comments).trim() : '';
 }
 
 /**
- * Base rate for row display so Qty × Rate = Amount always reconciles cleanly.
- * Uses base_rate / original_crate if present, otherwise derives exact base rate from total_amount / qnty.
+ * Base rate for row display so Qty × Base Rate = Amount always reconciles cleanly.
  */
-function lineRate(detail) {
+function lineBaseRate(detail) {
   const explicitBase = parseFloat(detail?.base_rate ?? detail?.original_crate ?? 0);
   if (explicitBase > 0) return explicitBase;
   const qty = parseFloat(detail?.qnty || 0);
   const amt = parseFloat(detail?.total_amount ?? detail?.amount ?? 0);
   if (qty > 0 && amt > 0) return Number((amt / qty).toFixed(2));
+  const prodBase = parseFloat(detail?.product?.pro_baser_price ?? 0);
+  if (prodBase > 0) return prodBase;
   return parseFloat(detail?.crate ?? detail?.unit_rate ?? detail?.rate ?? 0);
+}
+
+/** Discounted purchase rate per SqFt. */
+function linePurchaseRate(detail) {
+  const crate = parseFloat(detail?.crate ?? 0);
+  if (crate > 0) return crate;
+  const unitRate = parseFloat(detail?.unit_rate ?? detail?.rate ?? 0);
+  if (unitRate > 0) return unitRate;
+  const prodCrate = parseFloat(detail?.product?.pro_crate ?? 0);
+  if (prodCrate > 0) return prodCrate;
+  return lineBaseRate(detail);
+}
+
+/** Final landed cost rate per SqFt (purchase rate + temper + distributed expenses). */
+function lineCostRate(detail) {
+  const explicitCost = parseFloat(detail?.cost_rate ?? detail?.original_cost_rate ?? 0);
+  if (explicitCost > 0) return explicitCost;
+  const prodCost = parseFloat(detail?.product?.pro_cost_price ?? 0);
+  if (prodCost > 0) return prodCost;
+  return linePurchaseRate(detail);
 }
 
 function lineAmount(detail) {
@@ -151,7 +183,7 @@ export const PURCHASE_A4_PRINT_CSS = `
     font-size: 11px;
     line-height: 1.3;
     width: 100%;
-    max-width: 140mm;
+    max-width: 170mm;
     margin: 0 auto;
     box-sizing: border-box;
     background: #ffffff;
@@ -350,14 +382,14 @@ export const PURCHASE_A4_PRINT_CSS = `
     width: 100%;
     border-collapse: collapse;
     border: 1px solid #000000;
-    font-size: 11px;
+    font-size: 10.5px;
     line-height: 1.3;
     margin: 0 0 8px;
   }
   .pi-table th,
   .pi-table td {
     border: 1px solid #000000;
-    padding: 4.5px 6px;
+    padding: 4px 4.5px;
     vertical-align: middle;
     word-wrap: break-word;
   }
@@ -365,8 +397,15 @@ export const PURCHASE_A4_PRINT_CSS = `
     background-color: #f1f5f9;
     color: #000000;
     font-weight: 700;
-    font-size: 10.5px;
+    font-size: 9.8px;
     text-align: left;
+  }
+  .pi-table th .pi-th-sub {
+    display: block;
+    font-size: 8.5px;
+    font-weight: 500;
+    color: #475569;
+    line-height: 1.15;
   }
   .pi-table th.center,
   .pi-table td.center {
@@ -626,26 +665,34 @@ function renderItemsTableHtml(pageDetails, startIndex, ctx, { showGrandTotal, al
   const { fmtAmt } = ctx;
   let body = pageDetails.map((detail, i) => {
     const sn = startIndex + i + 1;
-    const sub = lineSubText(detail);
+    const comment = lineComments(detail);
     return `<tr>
       <td class="center" style="font-weight:600;">${sn}</td>
       <td class="pi-product">
         <div>${esc(lineTitle(detail))}</div>
-        ${sub ? `<div class="pi-item-sub">${esc(sub)}</div>` : ''}
+        ${comment ? `<div class="pi-item-sub">${esc(comment)}</div>` : ''}
       </td>
+      <td class="center" style="white-space:nowrap;">${esc(lineSize(detail))}</td>
+      <td class="center" style="font-weight:600;">${esc(linePcs(detail))}</td>
       <td class="num">${esc(formatQty(detail.qnty))}</td>
-      <td class="num">${esc(fmtAmt(lineRate(detail)))}</td>
+      <td class="num">${esc(fmtAmt(lineBaseRate(detail)))}</td>
+      <td class="num">${esc(fmtAmt(linePurchaseRate(detail)))}</td>
+      <td class="num">${esc(fmtAmt(lineCostRate(detail)))}</td>
       <td class="num" style="font-weight:700;">${esc(fmtAmt(lineAmount(detail)))}</td>
     </tr>`;
   }).join('');
 
   if (showGrandTotal) {
+    const totalPcs = sumDetails(allDetails, (d) => (parseInt(d?.pcs, 10) > 0 ? parseInt(d.pcs, 10) : 0));
     const totalQty = sumDetails(allDetails, (d) => d.qnty);
     const totalAmt = sumDetails(allDetails, lineAmount);
     body += `<tr class="pi-total">
       <td class="center"></td>
-      <td>Total (${allDetails.length} ${allDetails.length === 1 ? 'item' : 'items'})</td>
+      <td colspan="2">Total (${allDetails.length} ${allDetails.length === 1 ? 'item' : 'items'})</td>
+      <td class="center">${totalPcs > 0 ? esc(totalPcs) : '—'}</td>
       <td class="num">${esc(formatQty(totalQty))}</td>
+      <td class="center">—</td>
+      <td class="center">—</td>
       <td class="center">—</td>
       <td class="num">${esc(fmtAmt(totalAmt))}</td>
     </tr>`;
@@ -654,11 +701,15 @@ function renderItemsTableHtml(pageDetails, startIndex, ctx, { showGrandTotal, al
   return `<table class="pi-table">
     <thead>
       <tr>
-        <th class="center" style="width:7%;">#</th>
-        <th style="width:45%;">Item Name</th>
-        <th class="num" style="width:14%;">Qty (SqFt)</th>
-        <th class="num" style="width:16%;">Rate</th>
-        <th class="num" style="width:18%;">Amount</th>
+        <th class="center" style="width:4%;">#</th>
+        <th style="width:23%;">Item Name</th>
+        <th class="center" style="width:13%;">Size<span class="pi-th-sub">(W × H)</span></th>
+        <th class="center" style="width:6%;">Pcs</th>
+        <th class="num" style="width:10%;">Qty<span class="pi-th-sub">SqFt</span></th>
+        <th class="num" style="width:10%;">Base<span class="pi-th-sub">Rate</span></th>
+        <th class="num" style="width:11%;">Purchase<span class="pi-th-sub">Rate</span></th>
+        <th class="num" style="width:10%;">Cost<span class="pi-th-sub">Rate</span></th>
+        <th class="num" style="width:13%;">Amount</th>
       </tr>
     </thead>
     <tbody>${body}</tbody>
@@ -877,6 +928,7 @@ export async function downloadPurchaseInvoicePdf(bill, ctx) {
 
 function ItemsTable({ pageDetails, startIndex, ctx, showGrandTotal, allDetails }) {
   const { fmtAmt } = ctx;
+  const totalPcs = sumDetails(allDetails, (d) => (parseInt(d?.pcs, 10) > 0 ? parseInt(d.pcs, 10) : 0));
   const totalQty = sumDetails(allDetails, (d) => d.qnty);
   const totalAmt = sumDetails(allDetails, lineAmount);
 
@@ -884,25 +936,33 @@ function ItemsTable({ pageDetails, startIndex, ctx, showGrandTotal, allDetails }
     <table className="pi-table">
       <thead>
         <tr>
-          <th className="center" style={{ width: '7%' }}>#</th>
-          <th style={{ width: '45%' }}>Item Name</th>
-          <th className="num" style={{ width: '14%' }}>Qty (SqFt)</th>
-          <th className="num" style={{ width: '16%' }}>Rate</th>
-          <th className="num" style={{ width: '18%' }}>Amount</th>
+          <th className="center" style={{ width: '4%' }}>#</th>
+          <th style={{ width: '23%' }}>Item Name</th>
+          <th className="center" style={{ width: '13%' }}>Size<span className="pi-th-sub">(W × H)</span></th>
+          <th className="center" style={{ width: '6%' }}>Pcs</th>
+          <th className="num" style={{ width: '10%' }}>Qty<span className="pi-th-sub">SqFt</span></th>
+          <th className="num" style={{ width: '10%' }}>Base<span className="pi-th-sub">Rate</span></th>
+          <th className="num" style={{ width: '11%' }}>Purchase<span className="pi-th-sub">Rate</span></th>
+          <th className="num" style={{ width: '10%' }}>Cost<span className="pi-th-sub">Rate</span></th>
+          <th className="num" style={{ width: '13%' }}>Amount</th>
         </tr>
       </thead>
       <tbody>
         {pageDetails.map((detail, i) => {
-          const sub = lineSubText(detail);
+          const comment = lineComments(detail);
           return (
             <tr key={detail.pur_detail_id || `${startIndex}-${i}`}>
               <td className="center" style={{ fontWeight: 600 }}>{startIndex + i + 1}</td>
               <td className="pi-product">
                 <div>{lineTitle(detail)}</div>
-                {sub ? <div className="pi-item-sub">{sub}</div> : null}
+                {comment ? <div className="pi-item-sub">{comment}</div> : null}
               </td>
+              <td className="center" style={{ whiteSpace: 'nowrap' }}>{lineSize(detail)}</td>
+              <td className="center" style={{ fontWeight: 600 }}>{linePcs(detail)}</td>
               <td className="num">{formatQty(detail.qnty)}</td>
-              <td className="num">{fmtAmt(lineRate(detail))}</td>
+              <td className="num">{fmtAmt(lineBaseRate(detail))}</td>
+              <td className="num">{fmtAmt(linePurchaseRate(detail))}</td>
+              <td className="num">{fmtAmt(lineCostRate(detail))}</td>
               <td className="num" style={{ fontWeight: 700 }}>{fmtAmt(lineAmount(detail))}</td>
             </tr>
           );
@@ -910,8 +970,11 @@ function ItemsTable({ pageDetails, startIndex, ctx, showGrandTotal, allDetails }
         {showGrandTotal && (
           <tr className="pi-total">
             <td className="center" />
-            <td>Total ({allDetails.length} {allDetails.length === 1 ? 'item' : 'items'})</td>
+            <td colSpan={2}>Total ({allDetails.length} {allDetails.length === 1 ? 'item' : 'items'})</td>
+            <td className="center">{totalPcs > 0 ? totalPcs : '—'}</td>
             <td className="num">{formatQty(totalQty)}</td>
+            <td className="center">—</td>
+            <td className="center">—</td>
             <td className="center">—</td>
             <td className="num">{fmtAmt(totalAmt)}</td>
           </tr>
@@ -1051,7 +1114,7 @@ export function PurchaseInvoiceA4Document({ bill, ctx }) {
   return (
     <>
       <style>{PURCHASE_A4_PRINT_CSS}</style>
-      <div className="purchase-a4-root" data-commercial-invoice-receipt="true" data-copy-type="CUSTOMER">
+      <div className="purchase-a4-root" data-commercial-invoice-receipt="true" data-copy-type="OFFICE">
         {pages.map((pageDetails, pageIdx) => {
           if (!pageDetails.length) return null;
           const isFirst = pageIdx === 0;

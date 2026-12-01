@@ -15,6 +15,115 @@ function errorResponse(message, status = 400) {
   return NextResponse.json({ error: message }, { status });
 }
 
+let purchaseDetailMetaChecked = false;
+async function ensurePurchaseDetailMetaColumns(client) {
+  if (purchaseDetailMetaChecked) return true;
+  const db = client || prisma;
+  try {
+    const cols = await db.$queryRawUnsafe('SHOW COLUMNS FROM purchase_details');
+    const existing = new Set((cols || []).map((c) => String(c.Field || '').toLowerCase()));
+    const needed = [
+      ['width', 'VARCHAR(32) NULL'],
+      ['height', 'VARCHAR(32) NULL'],
+      ['pcs', 'INT NULL'],
+      ['base_rate', 'DECIMAL(18,2) NULL'],
+      ['cost_rate', 'DECIMAL(18,2) NULL'],
+      ['temper_amount', 'DECIMAL(18,2) NULL'],
+      ['comments', 'VARCHAR(255) NULL'],
+    ];
+    for (const [col, def] of needed) {
+      if (!existing.has(col)) {
+        try {
+          await db.$executeRawUnsafe(`ALTER TABLE purchase_details ADD COLUMN ${col} ${def}`);
+        } catch (_) {
+          // Ignore if concurrently added
+        }
+      }
+    }
+    purchaseDetailMetaChecked = true;
+    return true;
+  } catch (err) {
+    console.warn('Could not ensure purchase_details meta columns:', err?.message);
+    return false;
+  }
+}
+
+async function savePurchaseDetailMeta(tx, purId, purchaseDetails) {
+  if (!purId || !Array.isArray(purchaseDetails) || purchaseDetails.length === 0) return;
+  try {
+    const ready = await ensurePurchaseDetailMetaColumns(tx);
+    if (!ready) return;
+    const rows = await tx.purchaseDetail.findMany({
+      where: { pur_id: Number(purId) },
+      orderBy: { pur_detail_id: 'asc' },
+      select: { pur_detail_id: true },
+    });
+    for (let i = 0; i < Math.min(rows.length, purchaseDetails.length); i++) {
+      const d = purchaseDetails[i];
+      const w = d?.width !== undefined && d?.width !== null && String(d.width).trim() !== '' ? String(d.width).trim() : null;
+      const h = d?.height !== undefined && d?.height !== null && String(d.height).trim() !== '' ? String(d.height).trim() : null;
+      const pcsVal = d?.pcs !== undefined && d?.pcs !== null && String(d.pcs).trim() !== '' ? parseInt(d.pcs, 10) : null;
+      const pcs = Number.isFinite(pcsVal) ? pcsVal : null;
+      const baseNum = parseFloat(d?.base_rate ?? d?.original_crate ?? '');
+      const baseRate = Number.isFinite(baseNum) ? Number(baseNum.toFixed(2)) : null;
+      const costNum = parseFloat(d?.cost_rate ?? d?.original_cost_rate ?? '');
+      const costRate = Number.isFinite(costNum) ? Number(costNum.toFixed(2)) : null;
+      const temperNum = parseFloat(d?.temper_amount ?? '');
+      const temperAmt = Number.isFinite(temperNum) ? Number(temperNum.toFixed(2)) : null;
+      const comments = d?.comments && String(d.comments).trim() !== '' ? String(d.comments).trim().slice(0, 255) : null;
+
+      await tx.$executeRawUnsafe(
+        'UPDATE purchase_details SET width = ?, height = ?, pcs = ?, base_rate = ?, cost_rate = ?, temper_amount = ?, comments = ? WHERE pur_detail_id = ?',
+        w,
+        h,
+        pcs,
+        baseRate,
+        costRate,
+        temperAmt,
+        comments,
+        rows[i].pur_detail_id
+      );
+    }
+  } catch (err) {
+    console.warn('Could not persist purchase detail meta columns:', err?.message);
+  }
+}
+
+async function attachPurchaseDetailMeta(client, purchase) {
+  if (!purchase || !Array.isArray(purchase.purchase_details) || purchase.purchase_details.length === 0) {
+    return purchase;
+  }
+  try {
+    const ready = await ensurePurchaseDetailMetaColumns(client);
+    if (!ready) return purchase;
+    const metaRows = await (client || prisma).$queryRawUnsafe(
+      'SELECT pur_detail_id, width, height, pcs, base_rate, cost_rate, temper_amount, comments FROM purchase_details WHERE pur_id = ?',
+      Number(purchase.pur_id)
+    );
+    const metaById = new Map((metaRows || []).map((r) => [Number(r.pur_detail_id), r]));
+    return {
+      ...purchase,
+      purchase_details: purchase.purchase_details.map((d) => {
+        const m = metaById.get(Number(d.pur_detail_id));
+        if (!m) return d;
+        return {
+          ...d,
+          width: m.width ?? d.width ?? '',
+          height: m.height ?? d.height ?? '',
+          pcs: m.pcs ?? d.pcs ?? null,
+          base_rate: m.base_rate != null ? Number(m.base_rate) : (d.base_rate ?? null),
+          cost_rate: m.cost_rate != null ? Number(m.cost_rate) : (d.cost_rate ?? null),
+          temper_amount: m.temper_amount != null ? Number(m.temper_amount) : (d.temper_amount ?? null),
+          comments: m.comments ?? d.comments ?? '',
+        };
+      }),
+    };
+  } catch (err) {
+    console.warn('Could not attach purchase detail meta:', err?.message);
+    return purchase;
+  }
+}
+
 /** Resolves the correct opening balance for any customer/account at a target created_at timestamp. */
 async function resolveOpeningBalance(tx, cus_id, target_created_at) {
   const priorEntry = await tx.ledger.findFirst({
@@ -662,7 +771,10 @@ export async function GET(request) {
                 select: {
                   pro_id: true,
                   pro_title: true,
-                  pro_unit: true
+                  pro_unit: true,
+                  pro_baser_price: true,
+                  pro_crate: true,
+                  pro_cost_price: true
                 }
               }
             }
@@ -747,7 +859,8 @@ export async function GET(request) {
         console.warn('Could not compute bank account ID for purchase', purchase.pur_id, err.message);
       }
 
-      const purchaseWithPrev = Object.assign({}, purchase, { 
+      const purchaseWithMeta = await attachPurchaseDetailMeta(prisma, purchase);
+      const purchaseWithPrev = Object.assign({}, purchaseWithMeta, { 
         previous_customer_balance: previousCustomerBalance,
         bank_account_id: bankAccountId
       });
@@ -774,7 +887,10 @@ export async function GET(request) {
                 select: {
                   pro_id: true,
                   pro_title: true,
-                  pro_unit: true
+                  pro_unit: true,
+                  pro_baser_price: true,
+                  pro_crate: true,
+                  pro_cost_price: true
                 }
               }
             }
@@ -829,7 +945,8 @@ export async function GET(request) {
         console.warn('Could not compute bank account ID for purchase (invoice lookup)', purchase.pur_id, err.message);
       }
 
-      const purchaseWithPrev = Object.assign({}, purchase, { 
+      const purchaseWithMeta = await attachPurchaseDetailMeta(prisma, purchase);
+      const purchaseWithPrev = Object.assign({}, purchaseWithMeta, { 
         previous_customer_balance: previousCustomerBalance,
         bank_account_id: bankAccountId
       });
@@ -1229,6 +1346,7 @@ export async function POST(request) {
         await tx.purchaseDetail.createMany({
           data: detailsData
         });
+        await savePurchaseDetailMeta(tx, newPurchase.pur_id, purchase_details);
         // Update store stock for each product using per-detail store_id (fallback to purchase-level store_id)
         const storeStockUpdatePromises = purchase_details.map(async (detail, index) => {
           const detailStoreId = detail.store_id || store_id;
@@ -1700,8 +1818,9 @@ export async function POST(request) {
       console.warn('Could not compute previous customer balance for purchase', result.purchase.pur_id, err.message);
     }
 
+    const completePurchaseWithMeta = await attachPurchaseDetailMeta(prisma, completePurchase);
     return NextResponse.json({
-      ...completePurchase,
+      ...completePurchaseWithMeta,
       previous_customer_balance: previousCustomerBalance
     }, { status: 201 });
   } catch (err) {
@@ -1920,7 +2039,7 @@ export async function PUT(request) {
           vehicle_no: vehicle_no || null,
           cus_id: parseInt(cus_id),
           pro_id: parseInt(detail.pro_id),
-          qnty: parseInt(detail.qnty || detail.quantity || 1),
+          qnty: Number(safeParseFloat(detail.qnty || detail.quantity, 1).toFixed(2)),
           unit: detail.unit || 'pcs',
           unit_rate: parseFloat(detail.unit_rate || detail.rate),
           prate: parseFloat(detail.prate || detail.unit_rate || detail.rate),
@@ -1938,7 +2057,10 @@ export async function PUT(request) {
           );
           await tx.purchaseDetail.deleteMany({ where: { pur_id: id } });
           await tx.purchaseDetail.createMany({ data: detailsData });
+          await savePurchaseDetailMeta(tx, id, purchase_details);
           savedDetails = detailsData;
+        } else {
+          await savePurchaseDetailMeta(tx, id, purchase_details);
         }
 
         if (!detailsUnchanged) {
