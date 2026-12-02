@@ -130,38 +130,75 @@ export function normalizeGlassLabelItem(item, index = 0) {
     ? item.jobDesc
     : (item.job_description || item.job_desc || item.comments || '');
 
+  // 5. Extract Ad-Ons names ONLY (no prices) from parsed arrays or raw size string
+  const cleanAddonName = (raw) => {
+    if (!raw) return '';
+    return String(raw)
+      .replace(/\s*[@:]\s*[0-9]+(?:\.[0-9]+)?\s*$/i, '')
+      .replace(/\s*\((?:Rs\.?\s*|Rate:\s*)?[0-9]+(?:\.[0-9]+)?\)\s*$/i, '')
+      .trim();
+  };
+
+  const addonNames = [];
+  const pushAddon = (name) => {
+    const cleaned = cleanAddonName(name);
+    if (cleaned && !addonNames.some((n) => n.toLowerCase() === cleaned.toLowerCase())) {
+      addonNames.push(cleaned);
+    }
+  };
+
+  const rawAddonArr =
+    (Array.isArray(item.addons) && item.addons.length > 0 ? item.addons : null) ||
+    (Array.isArray(item.selected_addons) && item.selected_addons.length > 0 ? item.selected_addons : null) ||
+    [];
+
+  for (const a of rawAddonArr) {
+    if (typeof a === 'string') pushAddon(a);
+    else if (a && typeof a === 'object') pushAddon(a.name || a.addon?.name || '');
+  }
+
+  if (addonNames.length === 0 && sizeStr) {
+    const addonMatch = sizeStr.match(/[\[\(](?:Ad-?Ons?|Addons?):\s*([^\]\)]+)[\]\)]/i);
+    if (addonMatch) {
+      addonMatch[1]
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((tok) => pushAddon(tok));
+    }
+  }
+
+  const addonsText = addonNames.join(', ');
+
   return {
     serialNo,
     itemName,
     actualSize,
     pcs,
     jobDesc,
+    addons: addonNames,
+    addonsText,
   };
 }
 
 /**
- * Generate a WhatsApp chat URL.
- * Always targets the store WhatsApp number (+923022133218) with the invoice and item information.
+ * Generate a clean WhatsApp chat URL without default message text.
+ * Short URL produces a low-density, large-module QR code that cameras scan effortlessly.
  */
-export function getWhatsAppTargetUrl(customer, bill, item) {
+export function getWhatsAppTargetUrl() {
   const storePhone = '923022133218';
-  const billNo = bill?.sale_id || bill?.bill_number || bill?.inv_no || '';
-  const norm = normalizeGlassLabelItem(item);
-  const itemText = norm.itemName ? ` ${norm.itemName}` : '';
-  const sizeText = norm.actualSize && norm.actualSize !== 'Standard' ? ` (${norm.actualSize})` : '';
-  const text = encodeURIComponent(`Bill #${billNo}${itemText}${sizeText}`);
-
-  return `https://wa.me/${storePhone}?text=${text}`;
+  return `https://wa.me/${storePhone}`;
 }
 
 /**
- * Pre-generate QR code base64 Data URL
+ * Pre-generate high-contrast, crisp QR code base64 Data URL with proper quiet zone
  */
 export async function generateWhatsAppQrCode(url) {
   try {
     return await QRCode.toDataURL(url, {
-      width: 120,
-      margin: 0,
+      width: 240,
+      margin: 1,
+      errorCorrectionLevel: 'M',
       color: {
         dark: '#000000',
         light: '#ffffff',
@@ -190,6 +227,7 @@ export function buildGlassStickerHtml({
   const norm = normalizeGlassLabelItem(item, index);
   const srNo = norm.serialNo;
   const itemName = norm.itemName;
+  const addonsText = norm.addonsText;
   const actualSize = norm.actualSize;
   const pcsText = pieceLabel || `Pcs: ${norm.pcs}`;
   const logoSrc = typeof window !== 'undefined' && window.location?.origin
@@ -203,7 +241,7 @@ export function buildGlassStickerHtml({
       max-width: 2in;
       max-height: 2in;
       box-sizing: border-box;
-      padding: 2mm 2.2mm;
+      padding: 1.8mm 2mm;
       margin: 0;
       background: #ffffff;
       color: #000000;
@@ -219,32 +257,32 @@ export function buildGlassStickerHtml({
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     ">
-      <!-- Line 1: Top Header (QR Code Left, Urdu Brand Center, Logo Right) -->
+      <!-- Line 1: Top Header (Larger Crisp QR Left, Urdu Brand Center, Logo Right) -->
       <div style="
         display: flex;
         align-items: center;
         justify-content: space-between;
         border-bottom: 1.5px solid #000000;
         padding-bottom: 2px;
-        gap: 4px;
+        gap: 3px;
       ">
-        <!-- Left: WhatsApp QR Code (scans to +923022133218) -->
+        <!-- Left: WhatsApp QR Code (clean wa.me/923022133218, enlarged for easy camera scan) -->
         <div style="display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
-          ${qrCodeDataUrl ? `<img src="${qrCodeDataUrl}" alt="QR" style="width: 28px; height: 28px; display: block;" />` : '<div style="width: 28px; height: 28px;"></div>'}
+          ${qrCodeDataUrl ? `<img src="${qrCodeDataUrl}" alt="QR" style="width: 44px; height: 44px; display: block; image-rendering: pixelated; image-rendering: crisp-edges;" />` : '<div style="width: 44px; height: 44px;"></div>'}
         </div>
 
         <!-- Center: Company Name in Urdu -->
         <div style="
           font-family: 'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Urdu Typesetting', serif;
-          font-size: 13.5px;
+          font-size: 11.5px;
           font-weight: 900;
           direction: rtl;
           text-align: center;
           color: #000000;
-          line-height: 1.15;
+          line-height: 1.2;
           letter-spacing: -0.2px;
-          white-space: nowrap;
           flex: 1;
+          min-width: 0;
         ">
           ${escapeHtml(companyNameUr)}
         </div>
@@ -254,8 +292,8 @@ export function buildGlassStickerHtml({
           src="${logoSrc}"
           alt="Zain Traders"
           style="
-            width: 26px;
-            height: 26px;
+            width: 24px;
+            height: 24px;
             object-fit: contain;
             flex-shrink: 0;
             display: inline-block;
@@ -263,13 +301,13 @@ export function buildGlassStickerHtml({
         />
       </div>
 
-      <!-- Line 2: Serial Number at top, Product Name in the next line -->
+      <!-- Line 2: Serial Number, Product Name, and Ad-Ons (without prices) -->
       <div style="display: flex; flex-direction: column; min-width: 0; padding-top: 1px;">
         <span style="
           color: #000000;
           font-weight: 900;
-          font-size: 13px;
-          line-height: 1.15;
+          font-size: 12.5px;
+          line-height: 1.1;
         ">
           #${srNo}
         </span>
@@ -286,6 +324,21 @@ export function buildGlassStickerHtml({
         ">
           ${escapeHtml(itemName)}
         </span>
+        ${addonsText ? `
+        <span style="
+          font-weight: 700;
+          font-size: 9px;
+          color: #1e293b;
+          line-height: 1.15;
+          margin-top: 1px;
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+        ">
+          ${escapeHtml(addonsText)}
+        </span>
+        ` : ''}
       </div>
 
       <!-- Line 3: Entered Size (Width x Height) & Number of Pcs -->
@@ -410,13 +463,13 @@ export async function printDirectBillLabels({
     return false;
   }
 
+  const waUrl = getWhatsAppTargetUrl();
+  const qrCodeDataUrl = await generateWhatsAppQrCode(waUrl);
   let combinedHtml = '';
 
   for (let i = 0; i < rawDetails.length; i++) {
     const item = rawDetails[i];
     const norm = normalizeGlassLabelItem(item, i);
-    const waUrl = getWhatsAppTargetUrl(bill?.customer || bill, bill, item);
-    const qrCodeDataUrl = await generateWhatsAppQrCode(waUrl);
     const pcs = norm.pcs;
 
     if (pieceMode === 'per-piece' && pcs > 1) {
