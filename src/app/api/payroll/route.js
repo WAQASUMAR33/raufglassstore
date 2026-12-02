@@ -1135,11 +1135,18 @@ export async function POST(request) {
       const basicSalary = parseFloat(body.basic_salary ?? existingPayroll?.basic_salary ?? emp.basic_salary ?? 0);
       const totalDays = Math.max(1, parseInt(body.total_days ?? existingPayroll?.total_days ?? 30, 10));
       const leavesTaken = parseFloat(body.leaves_taken ?? existingPayroll?.leaves_taken ?? 0);
-      const advDeduction = parseFloat(body.advance_deduction ?? existingPayroll?.advance_deduction ?? ledgerReceivable ?? 0);
+      const deductOwedAmount = body.deduct_owed_amount !== false;
+      const rawOwedDeduction = Math.max(
+        0,
+        parseFloat(ledgerReceivable || 0),
+        parseFloat(body.advance_deduction ?? existingPayroll?.advance_deduction ?? 0),
+        Math.max(0, signedClosing)
+      );
+      const advDeduction = deductOwedAmount ? rawOwedDeduction : 0;
       const workedDays = Math.max(0, totalDays - leavesTaken);
       const perDay = basicSalary / totalDays;
       const earnedGross = Math.round((perDay * workedDays) * 100) / 100;
-      const advanceAppliedThisMonth = Math.min(advDeduction, earnedGross);
+      const advanceAppliedThisMonth = deductOwedAmount ? Math.min(advDeduction, earnedGross) : 0;
       const monthNet = Math.max(0, Math.round((earnedGross + bonusAmt - otherDed - advanceAppliedThisMonth) * 100) / 100);
 
       const derived = {
@@ -1193,7 +1200,8 @@ export async function POST(request) {
         month_gross_earned: derived.gross_earned,
         total_payable: totalPayable,
         amount_paid: payment.paidTotal ?? (payment.cashAmt + payment.bankAmt),
-        advance_this_month: advanceThisMonth,
+        advance_this_month: deductOwedAmount ? advanceThisMonth : 0,
+        deduct_owed_amount: deductOwedAmount,
         advance_with_salary: advanceWithSalary,
         advance_reason: advanceReason || null,
         bonus: bonusAmt,
@@ -1343,67 +1351,81 @@ export async function POST(request) {
       }
 
       if (currentPayrollId) {
-        const pendingBeforeClear = await loadPendingAdvances(empId);
-        clearanceSnapshot.deducted_advance_ids = pendingBeforeClear.map((a) => a.advance_id);
-        clearanceSnapshot.deducted_advances = pendingBeforeClear.map((a) => {
-          const d = a.advance_date;
-          const dateStr = d instanceof Date ? d.toISOString().split('T')[0] : (d ? String(d).slice(0, 10) : null);
-          let reason = a.reason || null;
-          if (reason && reason.startsWith(CLEARANCE_ADVANCE_REASON_PREFIX)) {
-            reason = reason.slice(CLEARANCE_ADVANCE_REASON_PREFIX.length);
-          }
-          return {
-            advance_id: a.advance_id,
-            amount: parseFloat(a.amount || 0),
-            advance_date: dateStr,
-            reason,
-          };
-        });
+        if (deductOwedAmount) {
+          const pendingBeforeClear = await loadPendingAdvances(empId);
+          clearanceSnapshot.deducted_advance_ids = pendingBeforeClear.map((a) => a.advance_id);
+          clearanceSnapshot.deducted_advances = pendingBeforeClear.map((a) => {
+            const d = a.advance_date;
+            const dateStr = d instanceof Date ? d.toISOString().split('T')[0] : (d ? String(d).slice(0, 10) : null);
+            let reason = a.reason || null;
+            if (reason && reason.startsWith(CLEARANCE_ADVANCE_REASON_PREFIX)) {
+              reason = reason.slice(CLEARANCE_ADVANCE_REASON_PREFIX.length);
+            }
+            return {
+              advance_id: a.advance_id,
+              amount: parseFloat(a.amount || 0),
+              advance_date: dateStr,
+              reason,
+            };
+          });
 
-        try {
-          await prisma.$executeRawUnsafe(`
-            UPDATE employee_advances ea
-            INNER JOIN employees e ON ea.emp_id = e.emp_id
-            SET ea.status = 'DEDUCTED', ea.payroll_id = ${parseInt(currentPayrollId, 10)}, ea.updated_at = NOW()
-            WHERE ea.emp_id = ${empId} AND ea.status = 'PENDING' AND e.branch_id = ${branchId}
-          `);
-          await ensureEmployeeLedgerSchema(prisma);
-          let recoveryBudget = Math.min(
-            parseFloat(derived.advance_deduction || 0),
-            parseFloat(derived.gross_earned || 0)
-          );
-          recoveryBudget = Math.round(recoveryBudget * 100) / 100;
-          let advanceSettledOnLedger = 0;
-          for (const a of pendingBeforeClear) {
-            const advAmt = parseFloat(a.amount || 0);
-            const credit = Math.min(advAmt, recoveryBudget);
-            if (credit <= 0.009) break;
-            await recordEmployeeAdvanceSettledFromPayroll(prisma, {
-              branchId,
-              empId,
-              empName: emp.emp_name,
-              advanceId: a.advance_id,
-              amount: credit,
-              month: m,
-              year: y,
-            });
-            advanceSettledOnLedger += credit;
-            recoveryBudget = Math.round((recoveryBudget - credit) * 100) / 100;
+          try {
+            await prisma.$executeRawUnsafe(`
+              UPDATE employee_advances ea
+              INNER JOIN employees e ON ea.emp_id = e.emp_id
+              SET ea.status = 'DEDUCTED', ea.payroll_id = ${parseInt(currentPayrollId, 10)}, ea.updated_at = NOW()
+              WHERE ea.emp_id = ${empId} AND ea.status = 'PENDING' AND e.branch_id = ${branchId}
+            `);
+            await ensureEmployeeLedgerSchema(prisma);
+            let recoveryBudget = Math.min(
+              parseFloat(derived.advance_deduction || 0),
+              parseFloat(derived.gross_earned || 0)
+            );
+            recoveryBudget = Math.round(recoveryBudget * 100) / 100;
+            let advanceSettledOnLedger = 0;
+            for (const a of pendingBeforeClear) {
+              const advAmt = parseFloat(a.amount || 0);
+              const credit = Math.min(advAmt, recoveryBudget);
+              if (credit <= 0.009) break;
+              await recordEmployeeAdvanceSettledFromPayroll(prisma, {
+                branchId,
+                empId,
+                empName: emp.emp_name,
+                advanceId: a.advance_id,
+                amount: credit,
+                month: m,
+                year: y,
+              });
+              advanceSettledOnLedger += credit;
+              recoveryBudget = Math.round((recoveryBudget - credit) * 100) / 100;
+            }
+            if (recoveryBudget > 0.009) {
+              await recordEmployeePayrollBalanceRecovery(prisma, {
+                branchId,
+                empId,
+                empName: emp.emp_name,
+                payrollId: currentPayrollId,
+                amount: recoveryBudget,
+                month: m,
+                year: y,
+              });
+              clearanceSnapshot.opening_balance_recovered = recoveryBudget;
+            }
+            clearanceSnapshot.advance_settled_on_ledger = advanceSettledOnLedger;
+          } catch (e) {
+            console.error('Failed to update advance statuses:', e);
           }
-          if (recoveryBudget > 0.009) {
-            await recordEmployeePayrollBalanceRecovery(prisma, {
-              branchId,
-              empId,
-              empName: emp.emp_name,
-              payrollId: currentPayrollId,
-              amount: recoveryBudget,
-              month: m,
-              year: y,
-            });
-            clearanceSnapshot.opening_balance_recovered = recoveryBudget;
-          }
-          clearanceSnapshot.advance_settled_on_ledger = advanceSettledOnLedger;
-          if (ledgerPayableCredit > 0.009) {
+        } else {
+          // Checkbox unchecked: do not deduct owed amount or mark pending advances as deducted
+          clearanceSnapshot.deducted_advance_ids = [];
+          clearanceSnapshot.deducted_advances = [];
+          clearanceSnapshot.advance_settled_on_ledger = 0;
+          clearanceSnapshot.opening_balance_recovered = 0;
+        }
+
+        if (ledgerPayableCredit > 0.009) {
+          try {
+            await ensureEmployeeLedgerSchema(prisma);
             await recordEmployeePayrollPayableSettlement(prisma, {
               branchId,
               empId,
@@ -1414,9 +1436,9 @@ export async function POST(request) {
               year: y,
             });
             clearanceSnapshot.ledger_payable_settled = ledgerPayableCredit;
+          } catch (e) {
+            console.error('Failed to settle ledger payable credit:', e);
           }
-        } catch (e) {
-          console.error('Failed to update advance statuses:', e);
         }
       }
 
@@ -1555,6 +1577,8 @@ export async function POST(request) {
         year: y,
         net_salary: derived.net_salary,
         month_net: derived.net_salary,
+        advance_deduction: derived.advance_deduction,
+        deduct_owed_amount: deductOwedAmount,
         total_payable: totalPayableResponse,
         amount_paid: payment.paidTotal ?? (payment.cashAmt + payment.bankAmt),
         previous_balance: prevBal,

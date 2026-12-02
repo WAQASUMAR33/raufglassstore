@@ -24,6 +24,7 @@ export default function SalaryClearanceDialog({
   cashAccountsList,
   bankAccountsList,
   onFillFullAmount,
+  onToggleDeductOwed,
 }) {
   const emp = payroll?.employee;
 
@@ -59,6 +60,7 @@ export default function SalaryClearanceDialog({
               payroll={payroll}
               month={payroll.month ?? tabMonth}
               year={payroll.year ?? tabYear}
+              onToggleDeductOwed={onToggleDeductOwed}
             />
             <SalaryClearanceAdjustments clearForm={clearForm} setClearForm={setClearForm} />
             <SalaryClearancePaymentSection

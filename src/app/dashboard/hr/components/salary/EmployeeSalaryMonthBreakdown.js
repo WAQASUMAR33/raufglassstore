@@ -1,6 +1,6 @@
 'use client';
 
-import { Box, Typography, Stack, Divider } from '@mui/material';
+import { Box, Typography, Stack, Divider, Checkbox } from '@mui/material';
 import { buildEmployeeMonthBreakdown } from '../../lib/hr-payroll-month-breakdown';
 import { plainAccountHeadline } from '../../lib/hr-clearance-plain-summary';
 
@@ -90,6 +90,7 @@ export default function EmployeeSalaryMonthBreakdown({
   fmtAmt,
   periodLabel,
   compact = false,
+  onToggleDeductOwed = null,
 }) {
   const data = buildEmployeeMonthBreakdown(payroll, preview, clearForm, month, year);
   if (!data) {
@@ -190,16 +191,74 @@ export default function EmployeeSalaryMonthBreakdown({
 
         {accountLines.length > 0 && (
           <Section title="ACCOUNT & OTHER">
-            <Stack spacing={0.25}>
-              {accountLines.map((line) => (
-                <Line
-                  key={line.id}
-                  label={line.label}
-                  amount={line.amount}
-                  fmtAmt={fmtAmt}
-                  kind={line.kind}
-                />
-              ))}
+            <Stack spacing={0.5}>
+              {accountLines.map((line) => {
+                if (line.id === 'acct' && data.accountHeadline?.tone === 'owe' && typeof onToggleDeductOwed === 'function') {
+                  const deductOwed = Boolean(clearForm?.deduct_owed_amount);
+                  return (
+                    <Box
+                      key={line.id}
+                      onClick={() => onToggleDeductOwed(!deductOwed)}
+                      sx={{
+                        py: 0.75,
+                        px: 1.25,
+                        borderRadius: '10px',
+                        border: '1px solid',
+                        borderColor: deductOwed ? '#fca5a5' : '#e2e8f0',
+                        bgcolor: deductOwed ? '#fef2f2' : '#f8fafc',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s',
+                      }}
+                    >
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ minWidth: 0 }}>
+                          <Checkbox
+                            size="small"
+                            checked={deductOwed}
+                            onChange={(e) => {
+                              e.stopPropagation();
+                              onToggleDeductOwed(e.target.checked);
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                            sx={{ p: 0.25, color: '#94a3b8', '&.Mui-checked': { color: '#dc2626' } }}
+                          />
+                          <Box sx={{ minWidth: 0 }}>
+                            <Typography sx={{ fontSize: '0.8125rem', fontWeight: 700, color: deductOwed ? '#991b1b' : '#475569' }}>
+                              {line.label}
+                            </Typography>
+                            <Typography sx={{ fontSize: '0.7rem', color: deductOwed ? '#b91c1c' : '#94a3b8', lineHeight: 1.25 }}>
+                              {deductOwed
+                                ? 'Checked: will be deducted from this salary'
+                                : 'Unchecked: will NOT be deducted (stays on employee balance)'}
+                            </Typography>
+                          </Box>
+                        </Stack>
+                        <Typography
+                          sx={{
+                            fontWeight: 800,
+                            fontSize: '0.85rem',
+                            color: deductOwed ? '#b91c1c' : '#94a3b8',
+                            textDecoration: deductOwed ? 'none' : 'line-through',
+                            fontFamily: 'ui-monospace, monospace',
+                            flexShrink: 0,
+                          }}
+                        >
+                          − {fmtAmt(Math.abs(parseFloat(line.amount || 0)))}
+                        </Typography>
+                      </Stack>
+                    </Box>
+                  );
+                }
+                return (
+                  <Line
+                    key={line.id}
+                    label={line.label}
+                    amount={line.amount}
+                    fmtAmt={fmtAmt}
+                    kind={line.kind}
+                  />
+                );
+              })}
             </Stack>
           </Section>
         )}

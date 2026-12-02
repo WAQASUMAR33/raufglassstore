@@ -28,9 +28,12 @@ export function buildEmployeeMonthBreakdown(payroll, preview, clearForm = {}, ta
   const extraAttPenalty = parseFloat(derived.total_deduction || 0);
   const bonus = parseFloat(clearForm.bonus ?? payroll.bonus ?? 0);
   const extraDed = parseFloat(clearForm.extra_deduction ?? payroll.other_deduction ?? 0);
-  const recovery = parseFloat(
-    preview.advanceAppliedThisMonth ?? preview.accountRecovery ?? preview.recoveryDeduction ?? payroll.advance_deduction ?? 0
-  );
+  const deductOwed = clearForm.deduct_owed_amount !== undefined ? Boolean(clearForm.deduct_owed_amount) : true;
+  const recovery = deductOwed
+    ? parseFloat(
+        preview.advanceAppliedThisMonth ?? preview.accountRecovery ?? preview.recoveryDeduction ?? payroll.advance_deduction ?? 0
+      )
+    : 0;
 
   const derivedNet = parseFloat(derived.net_salary);
   const computedNet = Math.max(0, Math.round((gross + bonus - extraDed - recovery) * 100) / 100);

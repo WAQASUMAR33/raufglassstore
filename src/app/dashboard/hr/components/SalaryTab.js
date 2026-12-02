@@ -753,7 +753,7 @@ function buildReceiptRowFromClearance(payroll, data, form) {
     payment_method: snap.payment_method,
     payment_reference: form.payment_reference,
     payment_date: snap.cleared_at || new Date().toISOString().slice(0, 10),
-    advance_deduction: payroll.advance_deduction,
+    advance_deduction: data.advance_deduction ?? (form.deduct_owed_amount ? payroll.advance_deduction : 0),
     deduction_reason: form.deduction_reason,
     advance_reason: form.advance_reason,
   };
@@ -951,6 +951,7 @@ export default function SalaryTab({ view = 'sheet' }) {
     advance_with_salary: '',
     advance_reason: '',
     payment_reference: '',
+    deduct_owed_amount: false,
   });
   const [paymentAccounts, setPaymentAccounts] = useState([]);
   const [undoConfirm, setUndoConfirm] = useState(null);
@@ -1377,6 +1378,8 @@ export default function SalaryTab({ view = 'sheet' }) {
           deduction_reason: clearForm.deduction_reason,
           advance_with_salary: parseFloat(clearForm.advance_with_salary || 0),
           advance_reason: clearForm.advance_reason,
+          deduct_owed_amount: Boolean(clearForm.deduct_owed_amount),
+          advance_deduction: clearForm.deduct_owed_amount ? payroll.advance_deduction : 0,
           paymentMethod: clearForm.paymentMethod,
           paid_from_account_id: clearForm.paid_from_account_id || null,
           bank_account_id: clearForm.bank_account_id || null,
@@ -1413,8 +1416,14 @@ export default function SalaryTab({ view = 'sheet' }) {
       const catTitle = acc.customer_category?.cus_cat_title?.toLowerCase() || '';
       return typeTitle.includes('cash') && catTitle.includes('cash');
     });
-    const preview = previewClearancePayroll(payroll, {}, payroll.month ?? month, payroll.year ?? year);
-    const totalDue = (preview?.grandTotal && preview.grandTotal > 0) ? preview.grandTotal : resolveTotalPayable(payroll);
+    const initialDeductOwed = false;
+    const preview = previewClearancePayroll(
+      payroll,
+      { deduct_owed_amount: initialDeductOwed },
+      payroll.month ?? month,
+      payroll.year ?? year
+    );
+    const totalDue = (preview?.grandTotal != null && preview.grandTotal >= 0) ? preview.grandTotal : resolveTotalPayable(payroll);
     setClearForm({
       paymentMethod: 'CASH',
       paid_from_account_id: defaultCash ? String(defaultCash.cus_id) : '',
@@ -1427,6 +1436,7 @@ export default function SalaryTab({ view = 'sheet' }) {
       advance_with_salary: '',
       advance_reason: '',
       payment_reference: '',
+      deduct_owed_amount: initialDeductOwed,
     });
     setClearConfirm({
       ...payroll,
@@ -1434,6 +1444,43 @@ export default function SalaryTab({ view = 'sheet' }) {
       year: payroll.year ?? year,
     });
   }
+
+  const handleToggleDeductOwed = useCallback((checked) => {
+    const nextChecked = Boolean(checked);
+    setClearForm((f) => {
+      const nextForm = { ...f, deduct_owed_amount: nextChecked };
+      if (!clearConfirm) return nextForm;
+
+      const prevPreview = previewClearancePayroll(
+        clearConfirm,
+        f,
+        clearConfirm.month ?? month,
+        clearConfirm.year ?? year
+      );
+      const nextPreview = previewClearancePayroll(
+        clearConfirm,
+        nextForm,
+        clearConfirm.month ?? month,
+        clearConfirm.year ?? year
+      );
+      const prevDue = Math.max(0, parseFloat(prevPreview?.grandTotal || 0));
+      const nextDue = Math.max(0, parseFloat(nextPreview?.grandTotal || 0));
+      const nextDueStr = nextDue > 0 ? String(Math.round(nextDue * 100) / 100) : '';
+
+      if (f.paymentMethod === 'CASH') {
+        const curCash = parseFloat(f.cash_amount || 0) || 0;
+        if (!f.cash_amount || Math.abs(curCash - prevDue) < 0.05 || curCash > nextDue + 0.01) {
+          return { ...nextForm, cash_amount: nextDueStr, bank_amount: '' };
+        }
+      } else if (f.paymentMethod === 'BANK') {
+        const curBank = parseFloat(f.bank_amount || 0) || 0;
+        if (!f.bank_amount || Math.abs(curBank - prevDue) < 0.05 || curBank > nextDue + 0.01) {
+          return { ...nextForm, bank_amount: nextDueStr, cash_amount: '' };
+        }
+      }
+      return nextForm;
+    });
+  }, [clearConfirm, month, year]);
 
   const fillClearancePaymentTotal = useCallback(() => {
     if (!clearancePreview) return;
@@ -2474,6 +2521,7 @@ export default function SalaryTab({ view = 'sheet' }) {
         cashAccountsList={cashAccountsList}
         bankAccountsList={bankAccountsList}
         onFillFullAmount={fillClearancePaymentTotal}
+        onToggleDeductOwed={handleToggleDeductOwed}
       />
 
       {/* Salary receipt preview — A5 portrait; see hr/lib/salary-receipt-a5-spec.js */}

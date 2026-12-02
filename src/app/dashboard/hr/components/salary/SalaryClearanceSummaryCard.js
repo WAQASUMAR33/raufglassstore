@@ -12,6 +12,7 @@ export default function SalaryClearanceSummaryCard({
   payroll,
   month,
   year,
+  onToggleDeductOwed,
 }) {
   return (
     <EmployeeSalaryMonthBreakdown
@@ -23,6 +24,7 @@ export default function SalaryClearanceSummaryCard({
       fmtAmt={fmtAmt}
       periodLabel={periodLabel}
       compact
+      onToggleDeductOwed={onToggleDeductOwed}
     />
   );
 }

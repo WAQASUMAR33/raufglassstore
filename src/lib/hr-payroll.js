@@ -452,7 +452,14 @@ export function previewClearancePayroll(row, form = {}, tabMonth, tabYear) {
   const perDay = basicSalary / totalDays;
   const grossEarned = Math.round((perDay * workedDays) * 100) / 100;
 
-  const advanceDeduction = parseFloat(row.advance_deduction ?? accountRecovery ?? 0);
+  const rawAdvanceDeduction = Math.max(
+    0,
+    parseFloat(accountRecovery || 0),
+    parseFloat(row.advance_deduction ?? 0),
+    Math.max(0, signedClosing)
+  );
+  const deductOwed = form.deduct_owed_amount !== undefined ? Boolean(form.deduct_owed_amount) : true;
+  const advanceDeduction = deductOwed ? rawAdvanceDeduction : 0;
   const advanceAppliedThisMonth = Math.min(advanceDeduction, grossEarned);
   const monthNet = Math.max(0, Math.round((grossEarned + bonus - otherDed - advanceAppliedThisMonth) * 100) / 100);
 
@@ -647,6 +654,7 @@ export function resolveTotalPayable(row = {}) {
 export function resolveSalaryAdvanceApplied(row = {}) {
   const snap = row.clearance_snapshot;
   if (row.status === 'PAID' && snap) {
+    if (snap.deduct_owed_amount === false) return 0;
     const settled = resolveClearanceLedgerRecoveryTotal(snap);
     if (settled > 0.009) return settled;
   }
