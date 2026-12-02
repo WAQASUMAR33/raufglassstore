@@ -5,16 +5,150 @@ import { COMPANY } from './brand-theme.js';
 import { formatCustomerPhoneDisplay, formatWhatsAppPhone } from './whatsapp-local.js';
 
 /**
+ * Format a numeric dimension cleanly without trailing zeros (e.g. 12.00 -> "12", 12.50 -> "12.5")
+ */
+function fmtLabelDim(val) {
+  if (val === undefined || val === null || val === '') return '';
+  const n = parseFloat(val);
+  if (isNaN(n)) return String(val).trim();
+  if (n % 1 === 0) return n.toString();
+  return parseFloat(n.toFixed(3)).toString();
+}
+
+/**
+ * Normalize either a parsed CommercialInvoiceReceipt line item OR a raw DB sale_detail
+ * into clean sticker fields: serialNo, itemName, actualSize, pcs, jobDesc.
+ */
+export function normalizeGlassLabelItem(item, index = 0) {
+  if (!item) {
+    return {
+      serialNo: index + 1,
+      itemName: 'Glass Item',
+      actualSize: 'Standard',
+      pcs: 1,
+      jobDesc: '',
+    };
+  }
+
+  const sizeStr = String(item.size || '').trim();
+
+  // 1. Serial Number
+  let serialNo = null;
+  if (item.serialNo != null && String(item.serialNo).trim() !== '') {
+    serialNo = String(item.serialNo).trim();
+  } else if (item.serial_no != null && String(item.serial_no).trim() !== '') {
+    serialNo = String(item.serial_no).trim();
+  } else if (item.srNo != null && String(item.srNo).trim() !== '') {
+    serialNo = String(item.srNo).trim();
+  } else if (item.vehicle_no != null && String(item.vehicle_no).trim() !== '') {
+    serialNo = String(item.vehicle_no).trim();
+  } else if (sizeStr) {
+    const sMatch = sizeStr.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i);
+    if (sMatch) serialNo = sMatch[1].trim();
+  }
+  if (!serialNo) {
+    serialNo = (item.index != null && String(item.index).trim() !== '')
+      ? String(item.index).trim()
+      : String(index + 1);
+  }
+
+  // 2. Item / Product Name (including General product handling)
+  let itemName = item.itemName || item.item_name || item.product?.pro_title || item.pro_title || item.title || 'Glass Item';
+  const genMatch = sizeStr.match(/^(?:General:\s*|\[General:\s*)([^\]\n]+)\]?/i);
+  if (genMatch) {
+    const rawGen = genMatch[1].trim();
+    itemName = rawGen.includes(' - ') ? rawGen.split(' - ')[0].trim() : rawGen;
+  } else if ((itemName === 'General Product' || itemName === 'General Item') && item.comments) {
+    itemName = item.comments;
+  }
+
+  // 3. Actual / Entered Size (W" × H") — NEVER dump raw metadata string
+  let actualWidth = item.actualWidth !== undefined && item.actualWidth !== null && item.actualWidth !== ''
+    ? item.actualWidth
+    : (item.width_in !== undefined && item.width_in !== null && item.width_in !== '' ? item.width_in : '');
+  let actualHeight = item.actualHeight !== undefined && item.actualHeight !== null && item.actualHeight !== ''
+    ? item.actualHeight
+    : (item.height_in !== undefined && item.height_in !== null && item.height_in !== '' ? item.height_in : '');
+
+  if ((!actualWidth || !actualHeight) && sizeStr) {
+    const preMatch = sizeStr.split(/\(Avail|\[/i)[0];
+    const dimMatch = preMatch.match(/(\d+(?:\.\d+)?)\s*["']?\s*[×x*X]\s*(\d+(?:\.\d+)?)/);
+    if (dimMatch) {
+      if (!actualWidth) actualWidth = dimMatch[1];
+      if (!actualHeight) actualHeight = dimMatch[2];
+    }
+  }
+
+  // Fallback to (Avail: W × H) if entered size wasn't present
+  if ((!actualWidth || !actualHeight) && sizeStr) {
+    const availMatch = sizeStr.match(/\(Avail:\s*(\d+(?:\.\d+)?)\s*["']?\s*[×x*X]\s*(\d+(?:\.\d+)?)\s*["']?\)/i);
+    if (availMatch) {
+      if (!actualWidth) actualWidth = availMatch[1];
+      if (!actualHeight) actualHeight = availMatch[2];
+    }
+  }
+
+  const hasDimensions = Boolean(actualWidth || actualHeight);
+  let actualSize = '';
+  if (item.actualSize && !String(item.actualSize).includes('(Avail:') && !String(item.actualSize).includes('[S#:')) {
+    actualSize = String(item.actualSize).trim();
+  } else if (actualWidth && actualHeight) {
+    actualSize = `${fmtLabelDim(actualWidth)}" × ${fmtLabelDim(actualHeight)}"`;
+  } else if (actualWidth || actualHeight) {
+    actualSize = `${fmtLabelDim(actualWidth || actualHeight)}"`;
+  } else {
+    actualSize = 'Standard';
+  }
+
+  // 4. Pieces (Pcs) — parse [N pcs] from size string for raw DB sale_details
+  let pcs = null;
+  if (item.pcs !== undefined && item.pcs !== null && item.pcs !== '') {
+    pcs = parseInt(item.pcs, 10);
+  } else if (item.pieces !== undefined && item.pieces !== null && item.pieces !== '') {
+    pcs = parseInt(item.pieces, 10);
+  } else if (item.qnty_pcs !== undefined && item.qnty_pcs !== null && item.qnty_pcs !== '') {
+    pcs = parseInt(item.qnty_pcs, 10);
+  } else if (sizeStr) {
+    const pcsMatch = sizeStr.match(/\[(\d+)\s*pcs\]/i);
+    if (pcsMatch) {
+      pcs = parseInt(pcsMatch[1], 10);
+    }
+  }
+
+  if (!Number.isFinite(pcs) || pcs < 1) {
+    // Only use qnty/quantity as piece count when item has NO glass dimensions (e.g. non-glass/hardware item)
+    const rawQty = parseFloat(item.qty ?? item.quantity ?? item.qnty ?? 1);
+    if (!hasDimensions && Number.isFinite(rawQty) && rawQty >= 1 && Math.abs(rawQty - Math.round(rawQty)) < 0.001) {
+      pcs = Math.round(rawQty);
+    } else {
+      pcs = 1;
+    }
+  }
+  pcs = Math.max(1, pcs);
+
+  const jobDesc = (item.jobDesc && item.jobDesc !== '-')
+    ? item.jobDesc
+    : (item.job_description || item.job_desc || item.comments || '');
+
+  return {
+    serialNo,
+    itemName,
+    actualSize,
+    pcs,
+    jobDesc,
+  };
+}
+
+/**
  * Generate a WhatsApp chat URL.
  * Always targets the store WhatsApp number (+923022133218) with the invoice and item information.
  */
 export function getWhatsAppTargetUrl(customer, bill, item) {
   const storePhone = '923022133218';
   const billNo = bill?.sale_id || bill?.bill_number || bill?.inv_no || '';
-  const itemText = (item?.itemName || item?.item_name || item?.pro_title || item?.product?.pro_title)
-    ? ` ${item.itemName || item.item_name || item.pro_title || item.product?.pro_title}`
-    : '';
-  const sizeText = item?.actualSize ? ` (${item.actualSize})` : '';
+  const norm = normalizeGlassLabelItem(item);
+  const itemText = norm.itemName ? ` ${norm.itemName}` : '';
+  const sizeText = norm.actualSize && norm.actualSize !== 'Standard' ? ` (${norm.actualSize})` : '';
   const text = encodeURIComponent(`Bill #${billNo}${itemText}${sizeText}`);
 
   return `https://wa.me/${storePhone}?text=${text}`;
@@ -46,39 +180,21 @@ export function buildGlassStickerHtml({
   bill,
   item,
   index = 0,
-  pieceLabel = null, // e.g. "Pcs: 1" or "Pcs 1 of 3"
+  pieceLabel = null, // e.g. "Pcs: 1" or "Pcs: 1/5"
   qrCodeDataUrl = '',
 }) {
   const companyNameUr = COMPANY.nameUr || 'زین ٹریڈرز منڈی بہاؤالدین';
   const customerName = bill?.customer?.cus_name || bill?.cus_name || bill?.customer_name || 'Customer';
   const billNo = bill?.sale_id || bill?.bill_number || bill?.inv_no || '—';
 
-  const srNo = (item?.serialNo != null && String(item?.serialNo).trim() !== '') ? item.serialNo
-    : (item?.serial_no != null && String(item?.serial_no).trim() !== '') ? item.serial_no
-      : (item?.srNo != null && String(item?.srNo).trim() !== '') ? item.srNo
-        : (item?.vehicle_no != null && String(item?.vehicle_no).trim() !== '') ? item.vehicle_no
-          : (item?.size && item.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i) ? item.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)[1].trim() : null)
-          || (item?.index != null && String(item?.index).trim() !== '' ? item.index : (index + 1));
-  const itemName = item?.itemName || item?.item_name || item?.product?.pro_title || item?.pro_title || item?.title || 'Glass Item';
-  const jobDesc = (item?.jobDesc && item?.jobDesc !== '-') ? item.jobDesc : (item?.job_description || item?.job_desc || '');
-
-  // Entered size (width x height)
-  let actualSize = item?.actualSize || '';
-  if (!actualSize) {
-    const w = item?.actualWidth || item?.width_in;
-    const h = item?.actualHeight || item?.height_in;
-    if (w && h) {
-      actualSize = `${w}" × ${h}"`;
-    } else if (w || h) {
-      actualSize = `${w || h}"`;
-    } else if (item?.size) {
-      actualSize = item.size;
-    } else {
-      actualSize = 'Standard';
-    }
-  }
-
-  const pcsText = pieceLabel || `Pcs: ${item?.pcs ?? item?.quantity ?? item?.qty ?? 1}`;
+  const norm = normalizeGlassLabelItem(item, index);
+  const srNo = norm.serialNo;
+  const itemName = norm.itemName;
+  const actualSize = norm.actualSize;
+  const pcsText = pieceLabel || `Pcs: ${norm.pcs}`;
+  const logoSrc = typeof window !== 'undefined' && window.location?.origin
+    ? `${window.location.origin}/zain-logo.png`
+    : '/zain-logo.png';
 
   return `
     <div class="glass-sticker-page" style="
@@ -135,7 +251,7 @@ export function buildGlassStickerHtml({
 
         <!-- Right: Zain Traders Brand Logo -->
         <img
-          src="/zain-logo.png"
+          src="${logoSrc}"
           alt="Zain Traders"
           style="
             width: 26px;
@@ -237,10 +353,11 @@ export async function printDirectSingleItemLabel({
 }) {
   if (!bill || !item) return false;
 
+  const norm = normalizeGlassLabelItem(item, index);
   const waUrl = getWhatsAppTargetUrl(bill?.customer || bill, bill, item);
   const qrCodeDataUrl = await generateWhatsAppQrCode(waUrl);
 
-  const pcs = Number(item.pcs ?? item.quantity ?? item.qty ?? 1) || 1;
+  const pcs = norm.pcs;
   let html = '';
 
   if (pieceMode === 'per-piece' && pcs > 1) {
@@ -265,12 +382,13 @@ export async function printDirectSingleItemLabel({
 
   return printGlassStickers({
     stickersHtml: html,
-    title: `Label-${bill.sale_id || ''}-${item.itemName || 'item'}`,
+    title: `Label-${bill.sale_id || ''}-${norm.itemName || 'item'}`,
   });
 }
 
 /**
  * Direct print all labels for a bill (no modal/popup)
+ * Prints total stickers = sum of (each product row's pcs).
  */
 export async function printDirectBillLabels({
   bill,
@@ -296,9 +414,10 @@ export async function printDirectBillLabels({
 
   for (let i = 0; i < rawDetails.length; i++) {
     const item = rawDetails[i];
+    const norm = normalizeGlassLabelItem(item, i);
     const waUrl = getWhatsAppTargetUrl(bill?.customer || bill, bill, item);
     const qrCodeDataUrl = await generateWhatsAppQrCode(waUrl);
-    const pcs = Number(item.pcs ?? item.quantity ?? item.qty ?? 1) || 1;
+    const pcs = norm.pcs;
 
     if (pieceMode === 'per-piece' && pcs > 1) {
       for (let p = 1; p <= pcs; p++) {
@@ -370,7 +489,7 @@ export function printGlassStickers({ stickersHtml, title = 'Glass Labels 2x2' })
     }
     html, body {
       width: 2in !important;
-      height: 2in !important;
+      height: auto !important;
       margin: 0 !important;
       padding: 0 !important;
       background: #ffffff !important;
@@ -386,8 +505,14 @@ export function printGlassStickers({ stickersHtml, title = 'Glass Labels 2x2' })
       max-width: 2in !important;
       max-height: 2in !important;
       margin: 0 !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
       page-break-after: always !important;
       break-after: page !important;
+    }
+    .glass-sticker-page:last-child {
+      page-break-after: auto !important;
+      break-after: auto !important;
     }
   </style>
 </head>
@@ -397,7 +522,7 @@ export function printGlassStickers({ stickersHtml, title = 'Glass Labels 2x2' })
 </html>`);
   iframeDoc.close();
 
-  setTimeout(() => {
+  const triggerPrint = () => {
     try {
       iframe.contentWindow.focus();
       iframe.contentWindow.print();
@@ -405,7 +530,29 @@ export function printGlassStickers({ stickersHtml, title = 'Glass Labels 2x2' })
       console.error('Failed to trigger sticker print:', err);
       window.print();
     }
-  }, 250);
+  };
+
+  // Wait for logo & QR code images inside the iframe to finish loading before printing
+  const imgs = Array.from(iframeDoc.images || []);
+  if (imgs.length === 0) {
+    setTimeout(triggerPrint, 200);
+  } else {
+    let printed = false;
+    const printOnce = () => {
+      if (printed) return;
+      printed = true;
+      setTimeout(triggerPrint, 120);
+    };
+    const imgPromises = imgs.map((img) => {
+      if (img.complete) return Promise.resolve();
+      return new Promise((resolve) => {
+        img.addEventListener('load', resolve, { once: true });
+        img.addEventListener('error', resolve, { once: true });
+      });
+    });
+    Promise.all(imgPromises).then(printOnce);
+    setTimeout(printOnce, 1200);
+  }
 
   return true;
 }
