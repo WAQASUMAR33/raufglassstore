@@ -813,6 +813,7 @@ function PurchasesPageContent() {
       out_labour_amount: '',
       out_delivery_amount: '',
       include_cargo_in_costprice: false,
+      include_carriage: false,
       include_labour: false,
       discount: '',
       cash_payment: '',
@@ -1279,6 +1280,7 @@ function PurchasesPageContent() {
     incity_own_delivery: '',
     incity_charges_total: '',
     include_incity: false,
+    include_carriage: false,
     include_labour: false,
     include_cargo_in_costprice: false,
     discount: '',
@@ -1520,6 +1522,7 @@ function PurchasesPageContent() {
         incity_own_delivery: '',
         incity_charges_total: '',
         include_incity: false,
+        include_carriage: false,
         include_labour: false,
         include_cargo_in_costprice: false,
         out_labour_amount: '',
@@ -1745,42 +1748,44 @@ function PurchasesPageContent() {
   }, [stores]);
 
   // Master calculation function:
-  // 1) Finds discount percentage = (discount_amount / total_base_rate) * 100
-  // 2) purchase rate = base rate + ((base rate / 100) * percentage)
-  // 3) cost rate = purchase rate + TEMPER AMOUNT + other expenses (delivery + labour if include_labour is checked, incity if include_incity is checked)
+  // 1) Discount percentage = -(discount_amount / total_base_amount) * 100
+  // 2) Purchase rate = base rate + ((base rate / 100) * discountPercent)
+  // 3) Per-sq-ft labour cost = total labour amount / total sq ft (when include_labour is checked)
+  // 4) Per-sq-ft carriage cost = total carriage amount / total sq ft (when include_carriage is checked)
+  // 5) Cost rate = purchase rate + temper amount + labourPerSqFt + carriagePerSqFt
   const recomputeAllPurchaseDetails = (purchaseDetails, fd = formData, overrides = {}) => {
     if (!purchaseDetails || purchaseDetails.length === 0) return purchaseDetails;
 
     const currentFd = { ...fd, ...overrides };
 
-    // Total base amount of all items in the purchase
+    // Total base amount and total square feet across all products in the purchase
     const totalBase = purchaseDetails.reduce((sum, d) => {
       const base = parseFloat(d.base_rate !== undefined && d.base_rate !== null && d.base_rate !== '' ? d.base_rate : (d.original_crate || d.crate || 0));
       const qty = parseFloat(d.qnty || 0);
       return sum + (base * qty);
     }, 0);
 
-    // Determine discount percentage
-    let discountPercent = 0;
-    if (currentFd.discount_percent !== undefined && currentFd.discount_percent !== '' && currentFd.discount_percent !== null) {
-      discountPercent = parseFloat(currentFd.discount_percent || 0);
-    } else if (parseFloat(currentFd.discount || 0) > 0 && totalBase > 0) {
-      discountPercent = -((parseFloat(currentFd.discount || 0) / totalBase) * 100);
-    }
-
-    const totalQuantity = purchaseDetails.reduce((sum, d) => sum + parseFloat(d.qnty || 0), 0);
-    const labourTotal = currentFd.include_labour
-      ? (parseFloat(currentFd.labour_amount || 0) + parseFloat(currentFd.transport_amount || 0))
+    const discAmt = parseFloat(currentFd.discount || 0);
+    const discountPercent = (discAmt > 0 && totalBase > 0)
+      ? -((discAmt / totalBase) * 100)
       : 0;
-    const otherExpensesPerUnit = totalQuantity > 0 ? labourTotal / totalQuantity : 0;
+
+    const totalSqFt = purchaseDetails.reduce((sum, d) => sum + parseFloat(d.qnty || 0), 0);
+    const labourPerSqFt = (currentFd.include_labour && totalSqFt > 0)
+      ? (parseFloat(currentFd.labour_amount || 0) / totalSqFt)
+      : 0;
+    const carriagePerSqFt = (currentFd.include_carriage && totalSqFt > 0)
+      ? (parseFloat(currentFd.transport_amount || 0) / totalSqFt)
+      : 0;
+    const otherExpensesPerSqFt = labourPerSqFt + carriagePerSqFt;
 
     return purchaseDetails.map(d => {
       const baseRate = parseFloat(d.base_rate !== undefined && d.base_rate !== null && d.base_rate !== '' ? d.base_rate : (d.original_crate || d.crate || 0));
       // Formula: purchase rate = base rate + ((base rate / 100) * percentage)
       const purchaseRate = Number((baseRate + ((baseRate / 100) * discountPercent)).toFixed(2));
       const temperAmt = parseFloat(d.temper_amount || 0);
-      // Formula: cost rate = purchase rate + TEMPER AMOUNT + other expenses
-      const costRate = Number((purchaseRate + temperAmt + otherExpensesPerUnit).toFixed(2));
+      // Formula: cost rate = purchase rate + temper amount + labour/sq.ft + carriage/sq.ft
+      const costRate = Number((purchaseRate + temperAmt + otherExpensesPerSqFt).toFixed(2));
       const qnty = parseFloat(d.qnty || 0);
       // Row Amount & Subtotal are calculated on Base Rate
       const totalAmount = Number((qnty * baseRate).toFixed(2));
@@ -2154,10 +2159,13 @@ function PurchasesPageContent() {
   };
 
   const removePurchaseDetail = (index) => {
-    setFormData(prev => ({
-      ...prev,
-      purchase_details: prev.purchase_details.filter((_, i) => i !== index)
-    }));
+    setFormData(prev => {
+      const remaining = prev.purchase_details.filter((_, i) => i !== index);
+      return {
+        ...prev,
+        purchase_details: recomputeAllPurchaseDetails(remaining, prev)
+      };
+    });
   };
 
   const calculateTotalAmount = () => {
@@ -2458,6 +2466,7 @@ function PurchasesPageContent() {
           incity_own_delivery: 0,
           incity_charges_total: 0,
           include_incity: false,
+          include_carriage: formData.include_carriage,
           include_labour: formData.include_labour,
           include_cargo_in_costprice: false,
           discount: formData.discount,
@@ -2699,6 +2708,7 @@ function PurchasesPageContent() {
       incity_own_delivery: purchase.incity_own_delivery?.toString() || '',
       incity_charges_total: purchase.incity_charges_total?.toString() || '',
       include_incity: purchase.include_incity || false,
+      include_carriage: purchase.include_carriage || false,
       include_labour: purchase.include_labour || false,
       include_cargo_in_costprice: purchase.include_cargo_in_costprice || false,
       discount: purchase.discount?.toString() ?? '',
@@ -2907,6 +2917,7 @@ function PurchasesPageContent() {
       incity_own_delivery: purchase.incity_own_delivery?.toString() || '',
       incity_charges_total: purchase.incity_charges_total?.toString() || '',
       include_incity: purchase.include_incity || false,
+      include_carriage: purchase.include_carriage || false,
       include_labour: purchase.include_labour || false,
       include_cargo_in_costprice: purchase.include_cargo_in_costprice || false,
       discount: purchase.discount.toString(),
@@ -5150,17 +5161,21 @@ function PurchasesPageContent() {
                                     onChange={(e) => {
                                       const newCrate = e.target.value;
                                       setFormData(prev => {
+                                        const totalSqFt = prev.purchase_details.reduce((sum, item) => sum + parseFloat(item.qnty || 0), 0);
+                                        const labourPerSqFt = (prev.include_labour && totalSqFt > 0) ? (parseFloat(prev.labour_amount || 0) / totalSqFt) : 0;
+                                        const carriagePerSqFt = (prev.include_carriage && totalSqFt > 0) ? (parseFloat(prev.transport_amount || 0) / totalSqFt) : 0;
                                         const updatedDetails = prev.purchase_details.map((d, i) => {
                                           if (i !== index) return d;
                                           const crateVal = parseFloat(newCrate || 0);
                                           const baseVal = parseFloat(d.base_rate !== undefined && d.base_rate !== null && d.base_rate !== '' ? d.base_rate : (d.original_crate || crateVal || 0));
                                           const tempVal = parseFloat(d.temper_amount || 0);
-                                          const computedCost = (crateVal + tempVal).toFixed(2);
+                                          const computedCost = (crateVal + tempVal + labourPerSqFt + carriagePerSqFt).toFixed(2);
                                           return {
                                             ...d,
                                             crate: newCrate,
                                             unit_rate: newCrate,
                                             cost_rate: computedCost,
+                                            original_cost_rate: (crateVal + tempVal).toFixed(2),
                                             total_amount: (parseFloat(d.qnty || 0) * baseVal).toFixed(2)
                                           };
                                         });
@@ -5550,6 +5565,45 @@ function PurchasesPageContent() {
                         />
                       </Box>
 
+                      {/* Include Carriage Charges in Cost Rate Checkbox */}
+                      {(() => {
+                        const totalSqFt = calculateTotalQuantity();
+                        const carriageAmt = parseFloat(formData.transport_amount || 0);
+                        const perSqFt = totalSqFt > 0 && carriageAmt > 0 ? (carriageAmt / totalSqFt) : 0;
+                        return (
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, justifyContent: 'flex-end', py: 0.25 }}>
+                            <Checkbox
+                              checked={formData.include_carriage || false}
+                              onChange={(e) => {
+                                const newIncludeCarriage = e.target.checked;
+                                setFormData(prev => {
+                                  const updatedDetails = recomputeAllPurchaseDetails(
+                                    prev.purchase_details,
+                                    prev,
+                                    { include_carriage: newIncludeCarriage }
+                                  );
+                                  return {
+                                    ...prev,
+                                    include_carriage: newIncludeCarriage,
+                                    purchase_details: updatedDetails
+                                  };
+                                });
+                              }}
+                              size="small"
+                              sx={{ py: 0 }}
+                            />
+                            <Typography variant="body2">
+                              Include Carriage in Cost Rate
+                              {perSqFt > 0 && (
+                                <Box component="span" sx={{ ml: 0.75, fontSize: '0.75rem', fontWeight: 700, color: formData.include_carriage ? 'primary.main' : 'text.secondary' }}>
+                                  (+{perSqFt.toFixed(2)}/ft)
+                                </Box>
+                              )}
+                            </Typography>
+                          </Box>
+                        );
+                      })()}
+
                       {/* LOADING / LABOUR */}
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                         <Box sx={{ flex: 1, textAlign: 'right' }}>
@@ -5584,32 +5638,44 @@ function PurchasesPageContent() {
                         />
                       </Box>
 
-                      {/* Include Labour Charges Checkbox */}
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, justifyContent: 'flex-end', py: 0.5 }}>
-                        <Checkbox
-                          checked={formData.include_labour || false}
-                          onChange={(e) => {
-                            const newIncludeLabour = e.target.checked;
-                            setFormData(prev => {
-                              const updatedDetails = recomputeAllPurchaseDetails(
-                                prev.purchase_details,
-                                prev,
-                                { include_labour: newIncludeLabour }
-                              );
-                              return {
-                                ...prev,
-                                include_labour: newIncludeLabour,
-                                purchase_details: updatedDetails
-                              };
-                            });
-                          }}
-                          size="small"
-                          sx={{ py: 0 }}
-                        />
-                        <Typography variant="body2">
-                          Include Labour Charges
-                        </Typography>
-                      </Box>
+                      {/* Include Labour Charges in Cost Rate Checkbox */}
+                      {(() => {
+                        const totalSqFt = calculateTotalQuantity();
+                        const labourAmt = parseFloat(formData.labour_amount || 0);
+                        const perSqFt = totalSqFt > 0 && labourAmt > 0 ? (labourAmt / totalSqFt) : 0;
+                        return (
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, justifyContent: 'flex-end', py: 0.25 }}>
+                            <Checkbox
+                              checked={formData.include_labour || false}
+                              onChange={(e) => {
+                                const newIncludeLabour = e.target.checked;
+                                setFormData(prev => {
+                                  const updatedDetails = recomputeAllPurchaseDetails(
+                                    prev.purchase_details,
+                                    prev,
+                                    { include_labour: newIncludeLabour }
+                                  );
+                                  return {
+                                    ...prev,
+                                    include_labour: newIncludeLabour,
+                                    purchase_details: updatedDetails
+                                  };
+                                });
+                              }}
+                              size="small"
+                              sx={{ py: 0 }}
+                            />
+                            <Typography variant="body2">
+                              Include Labour in Cost Rate
+                              {perSqFt > 0 && (
+                                <Box component="span" sx={{ ml: 0.75, fontSize: '0.75rem', fontWeight: 700, color: formData.include_labour ? 'primary.main' : 'text.secondary' }}>
+                                  (+{perSqFt.toFixed(2)}/ft)
+                                </Box>
+                              )}
+                            </Typography>
+                          </Box>
+                        );
+                      })()}
 
                       {/* GRAND TOTAL */}
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
