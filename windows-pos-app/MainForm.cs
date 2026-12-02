@@ -78,13 +78,26 @@ namespace ZainTradersPOS
             StartPosition = FormStartPosition.CenterScreen;
             WindowState = FormWindowState.Maximized;
 
-            // Load application icon if available
-            string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "favicon.ico");
+            // Load RapidTechPro application icon (embedded exe icon or rapidtechpro.ico)
+            string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rapidtechpro.ico");
+            if (!File.Exists(iconPath))
+            {
+                iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "favicon.ico");
+            }
             if (File.Exists(iconPath))
             {
                 try
                 {
                     Icon = new Icon(iconPath);
+                }
+                catch { }
+            }
+            else
+            {
+                try
+                {
+                    var exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                    if (exeIcon != null) Icon = exeIcon;
                 }
                 catch { }
             }
@@ -104,21 +117,39 @@ namespace ZainTradersPOS
 
             var errorContainer = new Panel
             {
-                Size = new Size(500, 260),
+                Size = new Size(500, 290),
                 BackColor = Color.FromArgb(30, 41, 59),
-                Location = new Point((ClientSize.Width - 500) / 2, (ClientSize.Height - 260) / 2),
+                Location = new Point((ClientSize.Width - 500) / 2, (ClientSize.Height - 290) / 2),
                 Anchor = AnchorStyles.None
             };
 
-            var iconLabel = new Label
+            string logoPngPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rapidtechpro-logo.png");
+            Control topBrandControl;
+            if (File.Exists(logoPngPath))
             {
-                Text = "⚡",
-                Font = new Font("Segoe UI", 28, FontStyle.Regular),
-                ForeColor = Color.FromArgb(239, 68, 68),
-                TextAlign = ContentAlignment.MiddleCenter,
-                Dock = DockStyle.Top,
-                Height = 60
-            };
+                var logoBox = new PictureBox
+                {
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    Dock = DockStyle.Top,
+                    Height = 76,
+                    Padding = new Padding(0, 12, 0, 4),
+                    BackColor = Color.Transparent
+                };
+                try { logoBox.Image = Image.FromFile(logoPngPath); } catch { }
+                topBrandControl = logoBox;
+            }
+            else
+            {
+                topBrandControl = new Label
+                {
+                    Text = "RapidTechPro",
+                    Font = new Font("Segoe UI", 16, FontStyle.Bold),
+                    ForeColor = Color.FromArgb(20, 184, 166),
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Dock = DockStyle.Top,
+                    Height = 60
+                };
+            }
 
             _errorLabel = new Label
             {
@@ -144,20 +175,31 @@ namespace ZainTradersPOS
             {
                 Text = "↻ Retry Connection",
                 Font = new Font("Segoe UI Semibold", 10, FontStyle.Bold),
-                BackColor = Color.FromArgb(37, 99, 235),
+                BackColor = Color.FromArgb(13, 148, 136),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
                 Size = new Size(180, 40),
                 Cursor = Cursors.Hand
             };
             _retryButton.FlatAppearance.BorderSize = 0;
-            _retryButton.Location = new Point((500 - 180) / 2, 180);
+            _retryButton.Location = new Point((500 - 180) / 2, 200);
             _retryButton.Click += (s, e) => NavigateToCurrentUrl();
 
+            var poweredLabel = new Label
+            {
+                Text = "Powered by RapidTechPro • 0300-4657827",
+                Font = new Font("Segoe UI", 8, FontStyle.Regular),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Dock = DockStyle.Bottom,
+                Height = 28
+            };
+
             errorContainer.Controls.Add(_retryButton);
+            errorContainer.Controls.Add(poweredLabel);
             errorContainer.Controls.Add(currentUrlLabel);
             errorContainer.Controls.Add(_errorLabel);
-            errorContainer.Controls.Add(iconLabel);
+            errorContainer.Controls.Add(topBrandControl);
             _errorPanel.Controls.Add(errorContainer);
 
             // Create WebView2 control
@@ -221,7 +263,7 @@ namespace ZainTradersPOS
             var aboutItem = new ToolStripMenuItem("About Zain Traders POS", null, (s, e) =>
             {
                 MessageBox.Show(
-                    "Zain Traders - Mandi Bahauddin\nRauf Glass Store POS Desktop App\nVersion 1.0.0 (Native Windows Edition)\n\nConnected Server: " + _currentUrl,
+                    "Zain Traders - Mandi Bahauddin\nRauf Glass Store POS Desktop App\nVersion 1.1.0 (Native Windows Edition)\n\nSoftware Developed by RapidTechPro\nContact: 0300-4657827 | rapidtechpro.com\n\nConnected Server: " + _currentUrl,
                     "About Zain Traders POS",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);

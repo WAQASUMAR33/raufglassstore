@@ -42,7 +42,7 @@ function getTargetUrl() {
 }
 
 function createWindow() {
-  const iconPath = path.join(__dirname, '..', 'public', 'favicon.ico');
+  const iconPath = path.join(__dirname, '..', 'public', 'rapidtechpro-icon.ico');
 
   mainWindow = new BrowserWindow({
     width: 1366,

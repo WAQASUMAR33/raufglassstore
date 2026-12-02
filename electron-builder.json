@@ -24,7 +24,7 @@
         ]
       }
     ],
-    "icon": "public/favicon.ico"
+    "icon": "public/rapidtechpro-icon.ico"
   },
   "nsis": {
     "oneClick": false,
