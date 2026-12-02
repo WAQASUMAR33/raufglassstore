@@ -12,17 +12,24 @@
     <Authors>RapidTechPro</Authors>
     <Company>RapidTechPro</Company>
     <Product>Zain Traders POS - Powered by RapidTechPro</Product>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="rapidtechpro.ico" LogicalName="ZainTradersPOS.rapidtechpro.ico" />
+    <EmbeddedResource Include="rapidtechpro-logo.png" LogicalName="ZainTradersPOS.rapidtechpro-logo.png" />
     <Content Include="rapidtechpro.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </Content>
     <Content Include="rapidtechpro-logo.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </Content>
     <Content Include="favicon.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </Content>
   </ItemGroup>
 

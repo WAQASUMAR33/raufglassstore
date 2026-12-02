@@ -1,23 +1,27 @@
 @echo off
-title Build Windows App (.exe) - Zain Traders POS (RapidTechPro)
+title Build Windows Distributable (.exe) - Zain Traders POS (RapidTechPro)
 cd /d "%~dp0"
 
 echo ========================================================
 echo    ZAIN TRADERS POS - POWERED BY RAPIDTECHPRO
-echo    Building Native Windows Desktop App (.exe)
+echo    Building Standalone Single-File Windows App (.exe)
 echo ========================================================
 echo.
 
 set "PATH=C:\Program Files\dotnet;%PATH%"
-dotnet publish "windows-pos-app\ZainTradersPOS.csproj" -c Release -o "dist-windows-app"
+if exist "dist-windows-installer" rmdir /s /q "dist-windows-installer"
+dotnet publish "windows-pos-app\ZainTradersPOS.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o "dist-windows-installer"
 
 echo.
 if %ERRORLEVEL% EQU 0 (
-    powershell -ExecutionPolicy Bypass -File "scripts\create-desktop-shortcut.ps1"
+    del /q "dist-windows-installer\*.xml" 2>nul
+    del /q "dist-windows-installer\*.ico" 2>nul
+    del /q "dist-windows-installer\*.png" 2>nul
+    powershell -ExecutionPolicy Bypass -Command "Compress-Archive -Path 'dist-windows-installer\ZainTradersPOS.exe' -DestinationPath 'dist-windows-installer\ZainTradersPOS-Windows-x64.zip' -Force"
     echo ========================================================
-    echo    SUCCESS! Windows App has been built!
-    echo    EXE: dist-windows-app\ZainTradersPOS.exe
-    echo    Desktop Shortcut: Zain Traders POS
+    echo    SUCCESS! Distributable Windows App built!
+    echo    Standalone EXE: dist-windows-installer\ZainTradersPOS.exe
+    echo    Shareable ZIP : dist-windows-installer\ZainTradersPOS-Windows-x64.zip
     echo ========================================================
 ) else (
     echo [ERROR] Build failed. Please check the error messages above.

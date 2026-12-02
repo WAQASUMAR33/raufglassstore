@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -70,6 +71,63 @@ namespace ZainTradersPOS
             }
         }
 
+        private static Icon? LoadEmbeddedIcon()
+        {
+            try
+            {
+                var asm = Assembly.GetExecutingAssembly();
+                using var stream = asm.GetManifestResourceStream("ZainTradersPOS.rapidtechpro.ico");
+                if (stream != null)
+                {
+                    return new Icon(stream);
+                }
+            }
+            catch { }
+
+            string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rapidtechpro.ico");
+            if (!File.Exists(iconPath))
+            {
+                iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "favicon.ico");
+            }
+            if (File.Exists(iconPath))
+            {
+                try { return new Icon(iconPath); } catch { }
+            }
+
+            try
+            {
+                return Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            }
+            catch { }
+
+            return null;
+        }
+
+        private static Image? LoadEmbeddedLogoImage()
+        {
+            try
+            {
+                var asm = Assembly.GetExecutingAssembly();
+                using var stream = asm.GetManifestResourceStream("ZainTradersPOS.rapidtechpro-logo.png");
+                if (stream != null)
+                {
+                    using var ms = new MemoryStream();
+                    stream.CopyTo(ms);
+                    ms.Position = 0;
+                    return Image.FromStream(ms);
+                }
+            }
+            catch { }
+
+            string logoPngPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rapidtechpro-logo.png");
+            if (File.Exists(logoPngPath))
+            {
+                try { return Image.FromFile(logoPngPath); } catch { }
+            }
+
+            return null;
+        }
+
         private void InitializeComponent()
         {
             Text = "Zain Traders - Rauf Glass Store POS";
@@ -78,28 +136,11 @@ namespace ZainTradersPOS
             StartPosition = FormStartPosition.CenterScreen;
             WindowState = FormWindowState.Maximized;
 
-            // Load RapidTechPro application icon (embedded exe icon or rapidtechpro.ico)
-            string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rapidtechpro.ico");
-            if (!File.Exists(iconPath))
+            // Load RapidTechPro application icon (embedded resource -> disk -> exe icon)
+            var appIcon = LoadEmbeddedIcon();
+            if (appIcon != null)
             {
-                iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "favicon.ico");
-            }
-            if (File.Exists(iconPath))
-            {
-                try
-                {
-                    Icon = new Icon(iconPath);
-                }
-                catch { }
-            }
-            else
-            {
-                try
-                {
-                    var exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-                    if (exeIcon != null) Icon = exeIcon;
-                }
-                catch { }
+                Icon = appIcon;
             }
 
             // Create MenuStrip
@@ -123,19 +164,19 @@ namespace ZainTradersPOS
                 Anchor = AnchorStyles.None
             };
 
-            string logoPngPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rapidtechpro-logo.png");
+            var embeddedLogo = LoadEmbeddedLogoImage();
             Control topBrandControl;
-            if (File.Exists(logoPngPath))
+            if (embeddedLogo != null)
             {
                 var logoBox = new PictureBox
                 {
+                    Image = embeddedLogo,
                     SizeMode = PictureBoxSizeMode.Zoom,
                     Dock = DockStyle.Top,
                     Height = 76,
                     Padding = new Padding(0, 12, 0, 4),
                     BackColor = Color.Transparent
                 };
-                try { logoBox.Image = Image.FromFile(logoPngPath); } catch { }
                 topBrandControl = logoBox;
             }
             else
