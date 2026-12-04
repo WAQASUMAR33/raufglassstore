@@ -15,6 +15,89 @@ function errorResponse(message, status = 400) {
   return NextResponse.json({ error: message }, { status });
 }
 
+let purchaseStatusColumnChecked = false;
+async function ensurePurchaseStatusColumn(client) {
+  if (purchaseStatusColumnChecked) return true;
+  const db = client || prisma;
+  try {
+    const cols = await db.$queryRawUnsafe('SHOW COLUMNS FROM purchases');
+    const existing = new Set((cols || []).map((c) => String(c.Field || '').toLowerCase()));
+    if (!existing.has('purchase_status')) {
+      try {
+        await db.$executeRawUnsafe(
+          "ALTER TABLE purchases ADD COLUMN purchase_status VARCHAR(20) NOT NULL DEFAULT 'CONFIRMED'"
+        );
+      } catch (_) {
+        // Ignore if concurrently added
+      }
+    }
+    purchaseStatusColumnChecked = true;
+    return true;
+  } catch (err) {
+    console.warn('Could not ensure purchases.purchase_status column:', err?.message);
+    return false;
+  }
+}
+
+async function savePurchaseStatus(tx, purId, status) {
+  if (!purId) return;
+  const normalized = String(status || 'CONFIRMED').toUpperCase() === 'PENDING' ? 'PENDING' : 'CONFIRMED';
+  try {
+    await tx.$executeRawUnsafe(
+      'UPDATE purchases SET purchase_status = ? WHERE pur_id = ?',
+      normalized,
+      Number(purId)
+    );
+  } catch (err) {
+    console.warn('Could not persist purchase_status:', err?.message);
+  }
+}
+
+async function getPurchaseStatus(client, purId) {
+  if (!purId) return 'CONFIRMED';
+  try {
+    const ready = await ensurePurchaseStatusColumn(client);
+    if (!ready) return 'CONFIRMED';
+    const rows = await (client || prisma).$queryRawUnsafe(
+      'SELECT purchase_status FROM purchases WHERE pur_id = ? LIMIT 1',
+      Number(purId)
+    );
+    const val = String(rows?.[0]?.purchase_status || 'CONFIRMED').toUpperCase();
+    return val === 'PENDING' ? 'PENDING' : 'CONFIRMED';
+  } catch (err) {
+    console.warn('Could not read purchase_status:', err?.message);
+    return 'CONFIRMED';
+  }
+}
+
+async function attachPurchaseStatusToList(client, purchases) {
+  if (!Array.isArray(purchases) || purchases.length === 0) return purchases;
+  try {
+    const ready = await ensurePurchaseStatusColumn(client);
+    if (!ready) return purchases.map((p) => ({ ...p, purchase_status: p.purchase_status || 'CONFIRMED' }));
+    const ids = purchases.map((p) => Number(p.pur_id)).filter((n) => Number.isFinite(n) && n > 0);
+    if (ids.length === 0) return purchases;
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = await (client || prisma).$queryRawUnsafe(
+      `SELECT pur_id, purchase_status FROM purchases WHERE pur_id IN (${placeholders})`,
+      ...ids
+    );
+    const statusMap = new Map(
+      (rows || []).map((r) => [
+        Number(r.pur_id),
+        String(r.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING' ? 'PENDING' : 'CONFIRMED',
+      ])
+    );
+    return purchases.map((p) => ({
+      ...p,
+      purchase_status: statusMap.get(Number(p.pur_id)) || 'CONFIRMED',
+    }));
+  } catch (err) {
+    console.warn('Could not attach purchase_status to list:', err?.message);
+    return purchases.map((p) => ({ ...p, purchase_status: p.purchase_status || 'CONFIRMED' }));
+  }
+}
+
 let purchaseDetailMetaChecked = false;
 async function ensurePurchaseDetailMetaColumns(client) {
   if (purchaseDetailMetaChecked) return true;
@@ -884,7 +967,9 @@ export async function GET(request) {
       }
 
       const purchaseWithMeta = await attachPurchaseDetailMeta(prisma, purchase);
+      const purchaseStatus = await getPurchaseStatus(prisma, purchase.pur_id);
       const purchaseWithPrev = Object.assign({}, purchaseWithMeta, { 
+        purchase_status: purchaseStatus,
         previous_customer_balance: previousCustomerBalance,
         bank_account_id: bankAccountId
       });
@@ -970,7 +1055,9 @@ export async function GET(request) {
       }
 
       const purchaseWithMeta = await attachPurchaseDetailMeta(prisma, purchase);
+      const purchaseStatus = await getPurchaseStatus(prisma, purchase.pur_id);
       const purchaseWithPrev = Object.assign({}, purchaseWithMeta, { 
+        purchase_status: purchaseStatus,
         previous_customer_balance: previousCustomerBalance,
         bank_account_id: bankAccountId
       });
@@ -1059,7 +1146,9 @@ export async function GET(request) {
       return Object.assign({}, p, { bank_account_id: resolvedBankAccountId });
     });
 
-    return NextResponse.json(enhancedPurchases);
+    const purchasesWithStatus = await attachPurchaseStatusToList(prisma, enhancedPurchases);
+
+    return NextResponse.json(purchasesWithStatus);
   } catch (err) {
     console.error('❌ Error fetching purchases:', err);
     return errorResponse('Failed to fetch purchases', 500);
@@ -1107,12 +1196,21 @@ export async function POST(request) {
       cargo_account_id = null,
       cargo_account_ids = null,
       purchase_type = 'new',
+      purchase_status = 'CONFIRMED',
       return_for_purchase_id = null,
       purchase_details = [],
       bank_account_id = null,
       date = null,
       created_at: body_created_at = null
     } = body;
+
+    // Two-step purchase status: PENDING = Stock-In only (no rates confirmed, no finance/ledger entries)
+    // CONFIRMED = Full purchase with confirmed invoice rates and all ledger/finance entries
+    const normalizedPurchaseStatus =
+      purchase_type === 'return'
+        ? 'CONFIRMED'
+        : (String(purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING' ? 'PENDING' : 'CONFIRMED');
+    const isPendingPurchase = normalizedPurchaseStatus === 'PENDING';
 
     // Ensure bank_account_id is always a proper integer (or null)
     const bankAccountIdInt = bank_account_id ? parseInt(bank_account_id) : null;
@@ -1142,8 +1240,12 @@ export async function POST(request) {
     if (!cus_id) {
       return errorResponse('Customer ID is required');
     }
-    if (!total_amount || total_amount <= 0) {
+    const parsedTotalAmount = safeParseFloat(total_amount, 0);
+    if (!isPendingPurchase && parsedTotalAmount <= 0) {
       return errorResponse('Total amount is required and must be greater than 0');
+    }
+    if (isPendingPurchase && parsedTotalAmount < 0) {
+      return errorResponse('Total amount must be non-negative');
     }
 
     // Validate store_id exists to avoid FK constraint errors (e.g. stale localStorage draft)
@@ -1154,9 +1256,9 @@ export async function POST(request) {
       }
     }
 
-    // Validate payment amounts
-    const cashPaymentAmount = safeParseFloat(cash_payment);
-    const bankPaymentAmount = safeParseFloat(bank_payment);
+    // Validate payment amounts (Pending stock-in purchases do not post payments/finances yet)
+    const cashPaymentAmount = isPendingPurchase ? 0 : safeParseFloat(cash_payment);
+    const bankPaymentAmount = isPendingPurchase ? 0 : safeParseFloat(bank_payment);
     const totalPaymentAmount = cashPaymentAmount + bankPaymentAmount;
 
     if (totalPaymentAmount < 0) {
@@ -1190,7 +1292,10 @@ export async function POST(request) {
 
     // Calculate net total: product subtotal (base rate) - discount - carriage/transport charges
     // Loading/labour/unloading amounts are NOT included in Grand Total
-    const net_total = Number((safeParseFloat(total_amount) - safeParseFloat(discount) - safeParseFloat(transport_amount)).toFixed(2));
+    // For Pending Stock-In with unconfirmed (0) rates, keep net_total at 0 until invoice rates are entered
+    const net_total = (isPendingPurchase && parsedTotalAmount <= 0)
+      ? 0
+      : Number((parsedTotalAmount - safeParseFloat(discount) - safeParseFloat(transport_amount)).toFixed(2));
 
     // Update payment amount to use total payment from split payments
     // payment is now calculated as totalPaymentAmount
@@ -1255,8 +1360,9 @@ export async function POST(request) {
       }
     }
 
-    // Ensure purchase_details size/rate columns exist BEFORE entering transaction (MySQL ALTER TABLE must run outside tx)
+    // Ensure purchase_details size/rate columns and purchases.purchase_status column exist BEFORE entering transaction (MySQL ALTER TABLE must run outside tx)
     await ensurePurchaseDetailMetaColumns(prisma);
+    await ensurePurchaseStatusColumn(prisma);
 
     // Create purchase with details and ledger entries in a transaction
     const result = await prisma.$transaction(async (tx) => {
@@ -1345,6 +1451,7 @@ export async function POST(request) {
       const newPurchase = await tx.purchase.create({
         data: purchaseData
       });
+      await savePurchaseStatus(tx, newPurchase.pur_id, normalizedPurchaseStatus);
 
       // Create purchase details if provided
       if (purchase_details && purchase_details.length > 0) {
@@ -1384,28 +1491,40 @@ export async function POST(request) {
         await Promise.all(storeStockUpdatePromises);
 
         // Update product table sale rate (pro_sale_price), cost rate (pro_cost_price), and purchase rate (pro_crate)
-        const productUpdatePromises = purchase_details.map(async (detail) => {
-          const proId = safeParseInt(detail.pro_id, 0);
-          const saleRate = safeParseFloat(detail.unit_rate || detail.sale_rate || detail.pro_sale_price || detail.rate, 0);
-          const costRate = safeParseFloat(detail.cost_rate || detail.original_cost_rate, 0);
-          const purchaseRate = safeParseFloat(detail.crate != null && detail.crate !== '' ? detail.crate : 0, 0);
+        // Skip rate updates for PENDING (Stock-In only) purchases until invoice rates are confirmed in Step 2
+        if (!isPendingPurchase) {
+          const productUpdatePromises = purchase_details.map(async (detail) => {
+            const proId = safeParseInt(detail.pro_id, 0);
+            const saleRate = safeParseFloat(detail.unit_rate || detail.sale_rate || detail.pro_sale_price || detail.rate, 0);
+            const costRate = safeParseFloat(detail.cost_rate || detail.original_cost_rate, 0);
+            const purchaseRate = safeParseFloat(detail.crate != null && detail.crate !== '' ? detail.crate : 0, 0);
 
-          if (proId > 0) {
-            const updateData = {};
-            if (saleRate > 0) updateData.pro_sale_price = Number(saleRate.toFixed(2));
-            if (costRate > 0) updateData.pro_cost_price = Number(costRate.toFixed(2));
-            if (purchaseRate > 0) updateData.pro_crate = Number(purchaseRate.toFixed(2));
+            if (proId > 0) {
+              const updateData = {};
+              if (saleRate > 0) updateData.pro_sale_price = Number(saleRate.toFixed(2));
+              if (costRate > 0) updateData.pro_cost_price = Number(costRate.toFixed(2));
+              if (purchaseRate > 0) updateData.pro_crate = Number(purchaseRate.toFixed(2));
 
-            if (Object.keys(updateData).length > 0) {
-              await tx.product.update({
-                where: { pro_id: proId },
-                data: updateData
-              });
-              console.log(`🏷️ Updated product ${proId} rates in DB:`, updateData);
+              if (Object.keys(updateData).length > 0) {
+                await tx.product.update({
+                  where: { pro_id: proId },
+                  data: updateData
+                });
+                console.log(`🏷️ Updated product ${proId} rates in DB:`, updateData);
+              }
             }
-          }
-        });
-        await Promise.all(productUpdatePromises);
+          });
+          await Promise.all(productUpdatePromises);
+        }
+      }
+
+      // Step 1 (PENDING): Stock-In is already recorded above. Skip all financial & ledger entries until Step 2 confirmation.
+      if (isPendingPurchase) {
+        console.log(`📦 Purchase #${newPurchase.pur_id} saved as PENDING (Stock-In only — no finance/ledger entries created)`);
+        return {
+          purchase: newPurchase,
+          affectedCusIds: []
+        };
       }
 
       // All entries use RECEIVABLE formula: closing = opening + debit - credit
@@ -1895,6 +2014,7 @@ export async function POST(request) {
     const completePurchaseWithMeta = await attachPurchaseDetailMeta(prisma, completePurchase);
     return NextResponse.json({
       ...completePurchaseWithMeta,
+      purchase_status: normalizedPurchaseStatus,
       previous_customer_balance: previousCustomerBalance
     }, { status: 201 });
   } catch (err) {
@@ -1945,26 +2065,34 @@ export async function PUT(request) {
       dc_no,
       updated_by,
       purchase_type = 'new',
+      purchase_status = undefined,
       purchase_details = [],
       date = null,
       created_at: body_created_at = null
     } = body;
 
+    // Ensure purchase_details size/rate columns and purchases.purchase_status column exist BEFORE entering transaction
+    await ensurePurchaseDetailMetaColumns(prisma);
+    await ensurePurchaseStatusColumn(prisma);
+
+    const existingPurchaseStatus = id ? await getPurchaseStatus(prisma, id) : 'CONFIRMED';
+    const wasPending = existingPurchaseStatus === 'PENDING';
+    const normalizedPurchaseStatus =
+      purchase_type === 'return'
+        ? 'CONFIRMED'
+        : purchase_status !== undefined && purchase_status !== null && String(purchase_status).trim() !== ''
+          ? (String(purchase_status).toUpperCase() === 'PENDING' ? 'PENDING' : 'CONFIRMED')
+          : existingPurchaseStatus;
+    const isPendingPurchase = normalizedPurchaseStatus === 'PENDING';
+
     const bankAccountIdInt = bank_account_id ? parseInt(bank_account_id) : null;
-    const cashPaymentAmt = parseFloat(cash_payment || 0);
-    const bankPaymentAmt = parseFloat(bank_payment || 0);
+    const cashPaymentAmt = isPendingPurchase ? 0 : parseFloat(cash_payment || 0);
+    const bankPaymentAmt = isPendingPurchase ? 0 : parseFloat(bank_payment || 0);
+    const effectivePaymentAmt = isPendingPurchase ? 0 : parseFloat(payment || 0);
 
     // Normalize SPLIT → BANK_TRANSFER (SPLIT is not in DB enum)
-    let normalizedPaymentType = payment_type;
+    let normalizedPaymentType = payment_type || 'CASH';
     if (normalizedPaymentType === 'SPLIT') normalizedPaymentType = 'BANK_TRANSFER';
-
-    if (!id) return errorResponse('Purchase ID is required');
-    if (!cus_id) return errorResponse('Customer ID is required');
-    if (!total_amount || total_amount <= 0) return errorResponse('Total amount is required and must be greater than 0');
-    if (payment === undefined || payment === null || parseFloat(payment) < 0) return errorResponse('Payment amount must be non-negative');
-    if (!normalizedPaymentType || !['CASH', 'CHEQUE', 'BANK_TRANSFER'].includes(normalizedPaymentType)) {
-      return errorResponse('Valid payment type is required (CASH, CHEQUE, BANK_TRANSFER)');
-    }
 
     // Helper function to safely parse numbers and avoid NaN
     const safeParseFloat = (value, defaultValue = 0) => {
@@ -1977,8 +2105,21 @@ export async function PUT(request) {
       return isNaN(parsed) ? defaultValue : parsed;
     };
 
+    const parsedTotalAmount = safeParseFloat(total_amount, 0);
+
+    if (!id) return errorResponse('Purchase ID is required');
+    if (!cus_id) return errorResponse('Customer ID is required');
+    if (!isPendingPurchase && parsedTotalAmount <= 0) return errorResponse('Total amount is required and must be greater than 0');
+    if (isPendingPurchase && parsedTotalAmount < 0) return errorResponse('Total amount must be non-negative');
+    if (!isPendingPurchase && (payment === undefined || payment === null || parseFloat(payment) < 0)) return errorResponse('Payment amount must be non-negative');
+    if (!normalizedPaymentType || !['CASH', 'CHEQUE', 'BANK_TRANSFER'].includes(normalizedPaymentType)) {
+      return errorResponse('Valid payment type is required (CASH, CHEQUE, BANK_TRANSFER)');
+    }
+
     // Calculate net total: subtotal (base rate) - discount - carriage/transport charges (loading/labour excluded)
-    const net_total = Number((safeParseFloat(total_amount) - safeParseFloat(discount) - safeParseFloat(transport_amount)).toFixed(2));
+    const net_total = (isPendingPurchase && parsedTotalAmount <= 0)
+      ? 0
+      : Number((parsedTotalAmount - safeParseFloat(discount) - safeParseFloat(transport_amount)).toFixed(2));
 
     // Check if purchase exists
     const existingPurchase = await prisma.purchase.findUnique({
@@ -2030,19 +2171,18 @@ export async function PUT(request) {
     const productRateUpdates = [];
     const supplierName = customer.cus_name || 'Supplier';
 
-    if (existingPurchase.cus_id) affectedCusIds.add(existingPurchase.cus_id);
-    if (existingPurchase.credit_account_id) affectedCusIds.add(existingPurchase.credit_account_id);
+    if (!isPendingPurchase) {
+      if (existingPurchase.cus_id) affectedCusIds.add(existingPurchase.cus_id);
+      if (existingPurchase.credit_account_id) affectedCusIds.add(existingPurchase.credit_account_id);
 
-    collectPutLedgerAccountIds({
-      cus_id,
-      credit_account_id,
-      bank_account_id,
-      cargo_account_id,
-      cargo_account_ids
-    }).forEach((cid) => affectedCusIds.add(cid));
-
-    // Ensure purchase_details size/rate columns exist BEFORE entering transaction (MySQL ALTER TABLE must run outside tx)
-    await ensurePurchaseDetailMetaColumns(prisma);
+      collectPutLedgerAccountIds({
+        cus_id,
+        credit_account_id,
+        bank_account_id,
+        cargo_account_id,
+        cargo_account_ids
+      }).forEach((cid) => affectedCusIds.add(cid));
+    }
 
     let result;
     const runPutTransaction = async () =>
@@ -2082,22 +2222,22 @@ export async function PUT(request) {
           store_id: store_id ? parseInt(store_id) : null,
           debit_account_id: debit_account_id ? parseInt(debit_account_id) : null,
           credit_account_id: credit_account_id ? parseInt(credit_account_id) : null,
-          total_amount: parseFloat(total_amount),
-          unloading_amount: parseFloat(unloading_amount),
-          fare_amount: parseFloat(fare_amount),
-          transport_amount: parseFloat(transport_amount),
-          labour_amount: parseFloat(labour_amount),
-          out_labour_amount: parseFloat(out_labour_amount),
-          out_delivery_amount: parseFloat(out_delivery_amount),
+          total_amount: parsedTotalAmount,
+          unloading_amount: safeParseFloat(unloading_amount),
+          fare_amount: safeParseFloat(fare_amount),
+          transport_amount: safeParseFloat(transport_amount),
+          labour_amount: safeParseFloat(labour_amount),
+          out_labour_amount: safeParseFloat(out_labour_amount),
+          out_delivery_amount: safeParseFloat(out_delivery_amount),
           include_cargo_in_costprice: include_cargo_in_costprice ? true : false,
-          incity_own_labour: parseFloat(incity_own_labour),
-          incity_own_delivery: parseFloat(incity_own_delivery),
-          incity_charges_total: parseFloat(incity_charges_total),
-          discount: parseFloat(discount),
+          incity_own_labour: safeParseFloat(incity_own_labour),
+          incity_own_delivery: safeParseFloat(incity_own_delivery),
+          incity_charges_total: safeParseFloat(incity_charges_total),
+          discount: safeParseFloat(discount),
           cargo_account_id: cargo_account_id ? parseInt(cargo_account_id) : null,
           cargo_account_ids: cargo_account_ids ? (Array.isArray(cargo_account_ids) ? JSON.stringify(cargo_account_ids) : String(cargo_account_ids)) : null,
-          net_total: parseFloat(net_total),
-          payment: parseFloat(payment),
+          net_total: safeParseFloat(net_total),
+          payment: effectivePaymentAmt,
           cash_payment: cashPaymentAmt,
           bank_payment: bankPaymentAmt,
           payment_type: normalizedPaymentType,
@@ -2108,6 +2248,7 @@ export async function PUT(request) {
           created_at: ledgerCreatedAt
         }
       });
+      await savePurchaseStatus(tx, id, normalizedPurchaseStatus);
 
       let savedDetails = oldDetails;
 
@@ -2141,7 +2282,7 @@ export async function PUT(request) {
           await savePurchaseDetailMeta(tx, id, purchase_details);
         }
 
-        if (!detailsUnchanged) {
+        if (!isPendingPurchase && (!detailsUnchanged || wasPending)) {
           for (const detail of purchase_details) {
             const proId = safeParseInt(detail.pro_id, 0);
             const saleRate = safeParseFloat(detail.unit_rate || detail.sale_rate || detail.pro_sale_price || detail.rate, 0);
@@ -2159,6 +2300,16 @@ export async function PUT(request) {
             }
           }
         }
+      }
+
+      // If still PENDING (Stock-In only), do not post any financial/ledger entries.
+      if (isPendingPurchase) {
+        if (removedLedgerRows.length > 0) {
+          const removedOnlyIds = [...new Set(removedLedgerRows.map((r) => r.cus_id))];
+          await syncAccountBalancesFromLatestLedger(tx, removedOnlyIds);
+        }
+        console.log(`📦 Purchase #${id} updated as PENDING (Stock-In only — no finance/ledger entries created)`);
+        return { purchase: updatedPurchase, purchase_details: savedDetails };
       }
 
       const outLabourAmtPUT = safeParseFloat(out_labour_amount || 0);
@@ -2251,7 +2402,7 @@ export async function PUT(request) {
           bill_no: id.toString(),
           trnx_type: isReturnPUT ? 'DEBIT' : 'CREDIT',
           ledger_type: isReturnPUT ? 'Purchase Return' : 'Purchase',
-          details: `${isReturnPUT ? 'Purchase Return Update' : 'Purchase Update'} from ${supplierName}${invoice_number ? ` #${invoice_number}` : ''}${vehicle_no ? ` - Vehicle: ${vehicle_no}` : ''}${dc_no ? ` - DC: ${dc_no}` : ''}`,
+          details: `${isReturnPUT ? 'Purchase Return Update' : (wasPending ? 'Purchase Invoice' : 'Purchase Update')} from ${supplierName}${invoice_number ? ` #${invoice_number}` : ''}${vehicle_no ? ` - Vehicle: ${vehicle_no}` : ''}${dc_no ? ` - DC: ${dc_no}` : ''}`,
           payments: 0,
           updated_by: updated_by ? parseInt(updated_by) : null
         });
@@ -2261,7 +2412,7 @@ export async function PUT(request) {
       }
 
       // 2. Payment Entry on supplier account - only if payment > 0
-      const paymentAmount = safeParseFloat(payment);
+      const paymentAmount = effectivePaymentAmt;
       if (paymentAmount > 0 && cus_id) {
         const payDebit = isReturnPUT ? 0 : paymentAmount;
         const payCredit = isReturnPUT ? paymentAmount : 0;
@@ -2549,6 +2700,7 @@ export async function PUT(request) {
 
     return NextResponse.json({
       ...result.purchase,
+      purchase_status: normalizedPurchaseStatus,
       customer,
       purchase_details: freshPutWithMeta?.purchase_details || result.purchase_details || [],
       bank_account_id: resolvedBankId,

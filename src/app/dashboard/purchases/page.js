@@ -1043,6 +1043,7 @@ function PurchasesPageContent() {
   const [filterMinAmount, setFilterMinAmount] = useState('');
   const [filterMaxAmount, setFilterMaxAmount] = useState('');
   const [filterPaymentType, setFilterPaymentType] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
   const [listPage, setListPage] = useState(1);
   const [listPageSize, setListPageSize] = useState(25);
 
@@ -1760,7 +1761,10 @@ function PurchasesPageContent() {
 
     // Total base amount and total square feet across all products in the purchase
     const totalBase = purchaseDetails.reduce((sum, d) => {
-      const base = parseFloat(d.base_rate !== undefined && d.base_rate !== null && d.base_rate !== '' ? d.base_rate : (d.original_crate || d.crate || 0));
+      const hasRawBase = d.base_rate !== undefined && d.base_rate !== null;
+      const base = hasRawBase
+        ? (String(d.base_rate) === '' ? 0 : (parseFloat(d.base_rate) || 0))
+        : (parseFloat(d.original_crate || d.crate || 0) || 0);
       const qty = parseFloat(d.qnty || 0);
       return sum + (base * qty);
     }, 0);
@@ -1780,7 +1784,11 @@ function PurchasesPageContent() {
     const otherExpensesPerSqFt = labourPerSqFt + carriagePerSqFt;
 
     return purchaseDetails.map(d => {
-      const baseRate = parseFloat(d.base_rate !== undefined && d.base_rate !== null && d.base_rate !== '' ? d.base_rate : (d.original_crate || d.crate || 0));
+      const hasRawBase = d.base_rate !== undefined && d.base_rate !== null;
+      const rawBaseStr = hasRawBase ? String(d.base_rate) : '';
+      const baseRate = hasRawBase
+        ? (rawBaseStr === '' ? 0 : (parseFloat(rawBaseStr) || 0))
+        : (parseFloat(d.original_crate || d.crate || 0) || 0);
       // Formula: purchase rate = base rate + ((base rate / 100) * percentage)
       const purchaseRate = Number((baseRate + ((baseRate / 100) * discountPercent)).toFixed(2));
       const temperAmt = parseFloat(d.temper_amount || 0);
@@ -1792,8 +1800,10 @@ function PurchasesPageContent() {
 
       return {
         ...d,
-        base_rate: baseRate.toString(),
+        base_rate: rawBaseStr === '' ? '' : (rawBaseStr.endsWith('.') ? rawBaseStr : baseRate.toString()),
         crate: purchaseRate.toString(),
+        unit_rate: purchaseRate.toString(),
+        rate: purchaseRate.toString(),
         original_crate: baseRate.toString(),
         temper_amount: d.temper_amount || '',
         cost_rate: costRate.toString(),
@@ -1878,6 +1888,9 @@ function PurchasesPageContent() {
     const matchesPaymentType = filterPaymentType === '' ||
       (purchase.payment_type || '').toUpperCase() === filterPaymentType;
 
+    const normalizedPurchaseStatus = (purchase.purchase_status || 'CONFIRMED').toUpperCase();
+    const matchesStatus = filterStatus === '' || normalizedPurchaseStatus === filterStatus;
+
     const matchesStore = filterStore === '' ||
       (purchase.store_id?.toString() === filterStore);
 
@@ -1893,7 +1906,7 @@ function PurchasesPageContent() {
     const matchesDateTo = dateTo === '' ||
       (dateTo && purchase.created_at && new Date(purchase.created_at) <= new Date(dateTo));
 
-    return matchesSearch && matchesCustomer && matchesStore && matchesMinAmount && matchesMaxAmount && matchesDateFrom && matchesDateTo && matchesPaymentType;
+    return matchesSearch && matchesCustomer && matchesStore && matchesMinAmount && matchesMaxAmount && matchesDateFrom && matchesDateTo && matchesPaymentType && matchesStatus;
   });
 
   // Product filtering logic
@@ -1960,6 +1973,7 @@ function PurchasesPageContent() {
     filterMinAmount,
     filterMaxAmount,
     filterPaymentType,
+    filterStatus,
     listPageSize,
   ]);
 
@@ -2036,8 +2050,10 @@ function PurchasesPageContent() {
       }
     }
 
-    const baseRateVal = parseFloat(productFormData.base_rate || selectedProduct.pro_baser_price || selectedProduct.pro_crate || selectedProduct.pro_cost_price || 0);
-    const crateVal = parseFloat(productFormData.crate || baseRateVal);
+    const hasExplicitBaseRate = productFormData.base_rate !== '' && productFormData.base_rate !== undefined && productFormData.base_rate !== null;
+    const baseRateVal = hasExplicitBaseRate ? parseFloat(productFormData.base_rate || 0) : 0;
+    const hasExplicitCrate = productFormData.crate !== '' && productFormData.crate !== undefined && productFormData.crate !== null;
+    const crateVal = hasExplicitCrate ? parseFloat(productFormData.crate || 0) : baseRateVal;
     const qntyVal = parseFloat(productFormData.qnty || 1);
     const totalAmount = qntyVal * baseRateVal;
 
@@ -2077,11 +2093,13 @@ function PurchasesPageContent() {
     setProductFormData(EMPTY_PRODUCT_FORM_DATA);
     setSelectedProduct(null);
 
-    // If user edited base_rate or crate for this product, update local product and persist to backend
+    // If user edited base_rate or crate (> 0) for this product, update local product and persist to backend
     (async () => {
       try {
-        const newBaseVal = productFormData.base_rate ? parseFloat(productFormData.base_rate) : null;
-        const newCrateVal = productFormData.crate ? parseFloat(productFormData.crate) : null;
+        const parsedBase = productFormData.base_rate ? parseFloat(productFormData.base_rate) : null;
+        const parsedCrate = productFormData.crate ? parseFloat(productFormData.crate) : null;
+        const newBaseVal = parsedBase !== null && Number.isFinite(parsedBase) && parsedBase > 0 ? parsedBase : null;
+        const newCrateVal = parsedCrate !== null && Number.isFinite(parsedCrate) && parsedCrate > 0 ? parsedCrate : null;
         const originalBase = selectedProduct?.pro_baser_price != null ? parseFloat(selectedProduct.pro_baser_price) : null;
         const baseChanged = newBaseVal !== null && newBaseVal !== originalBase;
 
@@ -2346,8 +2364,19 @@ function PurchasesPageContent() {
     handleVehicleMenuClose();
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const handleSubmit = async (e, submitStatusOverride = null) => {
+    if (e && typeof e.preventDefault === 'function') {
+      e.preventDefault();
+    }
+
+    const targetStatus =
+      purchaseType === 'return'
+        ? 'CONFIRMED'
+        : submitStatusOverride === 'PENDING'
+          ? 'PENDING'
+          : 'CONFIRMED';
+    const isPendingSubmit = targetStatus === 'PENDING';
+    const wasEditingPending = (editingPurchase?.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING';
 
     // Pre-auth validation — all checks before biometric/PIN prompt
     if (!formData.cus_id) {
@@ -2365,15 +2394,21 @@ function PurchasesPageContent() {
       return;
     }
 
-    if (parseFloat(formData.bank_payment || 0) > 0 && !selectedBankAccount) {
+    const calculatedTotalAmount = calculateTotalAmount();
+    if (!isPendingSubmit && calculatedTotalAmount <= 0) {
+      alert('Please enter valid Base Rates (total amount must be greater than 0) before confirming the invoice.');
+      return;
+    }
+
+    if (!isPendingSubmit && parseFloat(formData.bank_payment || 0) > 0 && !selectedBankAccount) {
       alert('Please select a bank account for the bank payment');
       return;
     }
 
-    const hasCash = parseFloat(formData.cash_payment || 0) > 0;
-    const hasBank = parseFloat(formData.bank_payment || 0) > 0;
+    const hasCash = !isPendingSubmit && parseFloat(formData.cash_payment || 0) > 0;
+    const hasBank = !isPendingSubmit && parseFloat(formData.bank_payment || 0) > 0;
     // Match sales: confirm when cash/bank is used, and always for purchase returns
-    // (returns may have no cash/bank line but are still a sensitive action).
+    // (Pending stock-in does not post cash/bank finances so skips step-up auth).
     if (purchaseSubmitInFlightRef.current || isSubmitting) {
       return;
     }
@@ -2381,18 +2416,13 @@ function PurchasesPageContent() {
     setIsSubmitting(true);
 
     try {
-      const needsStepUpAuth = hasCash || hasBank || purchaseType === 'return';
+      const needsStepUpAuth = !isPendingSubmit && (hasCash || hasBank || purchaseType === 'return');
       if (needsStepUpAuth) {
         const authOk = await requireAuth();
         if (!authOk) return;
       }
       const url = editingPurchase ? '/api/purchases' : '/api/purchases';
       const method = editingPurchase ? 'PUT' : 'POST';
-
-      // Calculate total amount from purchase details (Subtotal only)
-      // NOTE: Backend calculates Net Total by adding charges to this amount.
-      // So we must send the Subtotal here, NOT the Net Total.
-      const calculatedTotalAmount = calculateTotalAmount();
 
       // debit_account_id / credit_account_id: inventory vs pay-from account hints for API (GL posts in purchases route)
       let debitAccountId = '';
@@ -2408,9 +2438,9 @@ function PurchasesPageContent() {
         debitAccountId = inventoryAccount.cus_id;
       }
 
-      // Calculate total payment amount
-      const cashPayment = parseFloat(formData.cash_payment || 0);
-      const bankPayment = parseFloat(formData.bank_payment || 0);
+      // Calculate total payment amount (Pending stock-in purchases do not post payments yet)
+      const cashPayment = isPendingSubmit ? 0 : parseFloat(formData.cash_payment || 0);
+      const bankPayment = isPendingSubmit ? 0 : parseFloat(formData.bank_payment || 0);
       const totalPayment = cashPayment + bankPayment;
 
       // Set payment type based on which payments are made
@@ -2478,6 +2508,7 @@ function PurchasesPageContent() {
           invoice_number: formData.invoice_number?.trim() || null,
           dc_no: formData.dc_no?.trim() || null,
           purchase_type: purchaseType,
+          purchase_status: targetStatus,
           updated_by: currentUser?.user_id,
           purchase_details: slimPurchaseDetailsForApi(formData.purchase_details),
         }
@@ -2493,7 +2524,7 @@ function PurchasesPageContent() {
           total_amount: calculatedTotalAmount.toString(),
           debit_account_id: debitAccountId,
           credit_account_id: creditAccountId,
-          bank_account_id: selectedBankAccount ? selectedBankAccount.cus_id : null,
+          bank_account_id: isPendingSubmit ? null : (selectedBankAccount ? selectedBankAccount.cus_id : null),
           cargo_account_id: (selectedCargoAccounts && selectedCargoAccounts.length) ? selectedCargoAccounts[0].cus_id : (formData.cargo_account_id ? parseInt(formData.cargo_account_id) : null),
           cargo_account_ids: (selectedCargoAccounts || []).map(a => a.cus_id),
           payment: totalPayment,
@@ -2501,6 +2532,7 @@ function PurchasesPageContent() {
           cash_payment: cashPayment,
           bank_payment: bankPayment,
           purchase_type: purchaseType,
+          purchase_status: targetStatus,
           return_for_purchase_id: purchaseType === 'return' ? selectedPurchaseForReturn?.pur_id : null
         };
 
@@ -2588,11 +2620,40 @@ function PurchasesPageContent() {
 
         const finalMerged = mergePurchaseBill({
           ...result,
+          purchase_status: result.purchase_status || targetStatus,
           purchase_details: result.purchase_details?.length
             ? result.purchase_details
             : formData.purchase_details,
           customer: result.customer || supplier,
         });
+
+        // Step 1 (PENDING Stock-In): Stock has been added, no finance/ledger entries created yet.
+        // Return cleanly to the purchases list instead of opening final invoice receipt.
+        if (isPendingSubmit) {
+          const { purchase_details: _lines, ...listHeader } = finalMerged;
+          if (result?.pur_id) {
+            purchaseDetailCacheRef.current.set(result.pur_id, finalMerged);
+            if (wasEditing) {
+              setPurchases((prev) => prev.map((p) => (p.pur_id === finalMerged.pur_id ? { ...p, ...listHeader, purchase_status: 'PENDING' } : p)));
+            } else {
+              setPurchases((prev) => {
+                const without = prev.filter((p) => p.pur_id !== finalMerged.pur_id);
+                return [{ ...listHeader, purchase_status: 'PENDING', customer: supplier || finalMerged.customer }, ...without];
+              });
+            }
+          }
+          setEditingPurchase(null);
+          applyFreshPurchaseForm({ silent: true });
+          setCurrentView('list');
+          setSnackbar({
+            open: true,
+            message: wasEditing
+              ? `📦 Pending Purchase #${result.pur_id} updated (Stock synced — awaiting company invoice)`
+              : `📦 Purchase #${result.pur_id} saved as Pending (Stock In added — no finance/ledger entries posted yet)`,
+            severity: 'info',
+          });
+          return;
+        }
 
         setCurrentBillData(finalMerged);
         setReceiptDialogOpen(true);
@@ -2618,21 +2679,23 @@ function PurchasesPageContent() {
         if (wasEditing && result?.pur_id) {
           const { purchase_details: _lines, ...listHeader } = finalMerged;
           purchaseDetailCacheRef.current.set(result.pur_id, finalMerged);
-          setPurchases((prev) => prev.map((p) => (p.pur_id === finalMerged.pur_id ? { ...p, ...listHeader } : p)));
+          setPurchases((prev) => prev.map((p) => (p.pur_id === finalMerged.pur_id ? { ...p, ...listHeader, purchase_status: 'CONFIRMED' } : p)));
           void refreshCustomersDropdown();
           setEditingPurchase(null);
           applyFreshPurchaseForm({ silent: true });
           refreshReceiptFromServer(result.pur_id);
           setSnackbar({
             open: true,
-            message: `✅ Purchase #${result.pur_id} updated — invoice preview open`,
+            message: wasEditingPending
+              ? `✅ Purchase #${result.pur_id} confirmed — rates, finances & ledger entries posted!`
+              : `✅ Purchase #${result.pur_id} updated — invoice preview open`,
             severity: 'success',
           });
         } else if (!wasEditing && result?.pur_id) {
           const { purchase_details: _lines, ...listHeader } = finalMerged;
           setPurchases((prev) => {
             const without = prev.filter((p) => p.pur_id !== finalMerged.pur_id);
-            return [{ ...listHeader, customer: supplier || finalMerged.customer }, ...without];
+            return [{ ...listHeader, purchase_status: 'CONFIRMED', customer: supplier || finalMerged.customer }, ...without];
           });
           void refreshCustomersDropdown();
           applyFreshPurchaseForm({ silent: true });
@@ -3179,6 +3242,7 @@ function PurchasesPageContent() {
     setFilterMinAmount('');
     setFilterMaxAmount('');
     setFilterPaymentType('');
+    setFilterStatus('');
     setListPage(1);
   };
 
@@ -3389,6 +3453,7 @@ function PurchasesPageContent() {
               variant="contained"
               startIcon={<AddIcon />}
               onClick={() => {
+                setEditingPurchase(null);
                 setCurrentView('create');
                 void ensureFormLookups();
                 void ensureCatalogLookups();
@@ -3525,6 +3590,29 @@ function PurchasesPageContent() {
                 Filters & Sorting
               </Typography>
               <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1.25 }}>
+                {(() => {
+                  const pendingCount = purchases.filter((p) => (p.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING').length;
+                  if (pendingCount === 0) return null;
+                  const isFilteredPending = filterStatus === 'PENDING';
+                  return (
+                    <Chip
+                      size="small"
+                      clickable
+                      onClick={() => setFilterStatus(isFilteredPending ? '' : 'PENDING')}
+                      label={`${pendingCount} Pending Stock-In`}
+                      sx={{
+                        bgcolor: isFilteredPending ? '#d97706' : '#fef3c7',
+                        color: isFilteredPending ? '#ffffff' : '#92400e',
+                        border: '1px solid #f59e0b',
+                        fontWeight: 700,
+                        height: 32,
+                        fontSize: '0.8125rem',
+                        borderRadius: '8px',
+                        '&:hover': { bgcolor: isFilteredPending ? '#b45309' : '#fde68a' },
+                      }}
+                    />
+                  );
+                })()}
                 <Chip
                   size="small"
                   label={`${listTotal} of ${purchases.length}`}
@@ -3698,6 +3786,21 @@ function PurchasesPageContent() {
 
                 <Box>
                   <FormControl fullWidth size="small" sx={PURCHASE_FILTER_FIELD_SX}>
+                    <InputLabel>Status</InputLabel>
+                    <Select
+                      value={filterStatus}
+                      onChange={(e) => setFilterStatus(e.target.value)}
+                      label="Status"
+                    >
+                      <MenuItem value="">All Status</MenuItem>
+                      <MenuItem value="PENDING">Pending (Stock In)</MenuItem>
+                      <MenuItem value="CONFIRMED">Confirmed</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Box>
+
+                <Box>
+                  <FormControl fullWidth size="small" sx={PURCHASE_FILTER_FIELD_SX}>
                     <InputLabel>Payment Type</InputLabel>
                     <Select
                       value={filterPaymentType}
@@ -3774,9 +3877,10 @@ function PurchasesPageContent() {
                   <TableRow>
                     {[
                       { label: 'Purchase ID', align: 'left' },
+                      { label: 'Status', align: 'center' },
                       { label: 'Supplier', align: 'left' },
                       { label: 'Net Total', align: 'right' },
-                      { label: 'Total / Unload / Fare', align: 'left' },
+                      { label: 'Total / Carriage / Disc', align: 'left' },
                       { label: 'Payment', align: 'right' },
                       { label: 'Type', align: 'center' },
                       { label: 'Vehicle / DC', align: 'left' },
@@ -3793,7 +3897,7 @@ function PurchasesPageContent() {
                 <TableBody>
                   {listLoading && paginatedPurchases.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={10} align="center" sx={{ py: 6, border: '1px solid #cbd5e1' }}>
+                      <TableCell colSpan={11} align="center" sx={{ py: 6, border: '1px solid #cbd5e1' }}>
                         <CircularProgress size={36} />
                         <Typography sx={{ fontWeight: 600, color: '#64748b', fontSize: '0.875rem', mt: 1.5 }}>
                           Loading purchases…
@@ -3802,7 +3906,7 @@ function PurchasesPageContent() {
                     </TableRow>
                   ) : listTotal === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={10} align="center" sx={{ py: 6, border: '1px solid #cbd5e1' }}>
+                      <TableCell colSpan={11} align="center" sx={{ py: 6, border: '1px solid #cbd5e1' }}>
                         <ShoppingCartIcon sx={{ fontSize: 48, color: '#cbd5e1', mb: 1 }} />
                         <Typography sx={{ fontWeight: 600, color: '#64748b', fontSize: '0.875rem' }}>
                           {purchases.length === 0 ? 'No purchases found' : 'No purchases match your filters'}
@@ -3813,18 +3917,37 @@ function PurchasesPageContent() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    paginatedPurchases.map((purchase, rowIndex) => (
+                    paginatedPurchases.map((purchase, rowIndex) => {
+                      const isPendingRow = (purchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING';
+                      return (
                       <TableRow
                         key={purchase.pur_id}
                         onClick={() => handleOpenCustomerLedger(purchase)}
                         sx={{
-                          bgcolor: rowIndex % 2 === 0 ? '#ffffff' : '#f8fafc',
-                          '&:hover': { bgcolor: '#eff6ff' },
+                          bgcolor: isPendingRow
+                            ? '#fffbeb'
+                            : (rowIndex % 2 === 0 ? '#ffffff' : '#f8fafc'),
+                          '&:hover': { bgcolor: isPendingRow ? '#fef3c7' : '#eff6ff' },
                           cursor: 'pointer',
                         }}
                       >
                         <TableCell sx={{ fontWeight: 700, color: BRAND.primary.blue, whiteSpace: 'nowrap' }}>
                           #{purchase.pur_id}
+                        </TableCell>
+                        <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
+                          <Chip
+                            label={isPendingRow ? 'Pending (Stock In)' : 'Confirmed'}
+                            size="small"
+                            sx={{
+                              height: 22,
+                              fontSize: '0.68rem',
+                              fontWeight: 700,
+                              borderRadius: '4px',
+                              bgcolor: isPendingRow ? '#fef3c7' : '#dcfce7',
+                              color: isPendingRow ? '#b45309' : '#166534',
+                              border: isPendingRow ? '1px solid #f59e0b' : '1px solid #86efac',
+                            }}
+                          />
                         </TableCell>
                         <TableCell sx={{ fontWeight: 500, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           <Box>{purchase.customer?.cus_name || 'N/A'}</Box>
@@ -3832,31 +3955,35 @@ function PurchasesPageContent() {
                             {purchase.customer?.cus_phone_no || '—'}
                           </Typography>
                         </TableCell>
-                        <TableCell sx={{ ...PURCHASE_NUM_CELL_SX, fontWeight: 700, color: '#1e293b' }}>
-                          {fmtAmt(purchase.net_total)}
+                        <TableCell sx={{ ...PURCHASE_NUM_CELL_SX, fontWeight: 700, color: isPendingRow ? '#b45309' : '#1e293b' }}>
+                          {isPendingRow && parseFloat(purchase.total_amount || 0) <= 0
+                            ? 'Pending Rates'
+                            : fmtAmt(purchase.net_total)}
                         </TableCell>
                         <TableCell sx={{ fontSize: '0.75rem', color: '#64748b', maxWidth: 200 }}>
-                          T: {fmtAmt(purchase.total_amount)} · U: {fmtAmt(purchase.unloading_amount)} · F: {fmtAmt(purchase.fare_amount)}
+                          T: {fmtAmt(purchase.total_amount)}
+                          {parseFloat(purchase.transport_amount || 0) > 0 && ` · Carriage: ${fmtAmt(purchase.transport_amount)}`}
+                          {parseFloat(purchase.labour_amount || 0) > 0 && ` · Load: ${fmtAmt(purchase.labour_amount)}`}
                           {parseFloat(purchase.discount || 0) > 0 && (
                             <Box component="span" sx={{ display: 'block', color: BRAND.primary.pink, fontWeight: 600 }}>
                               Disc: -{fmtAmt(purchase.discount)}
                             </Box>
                           )}
                         </TableCell>
-                        <TableCell sx={{ ...PURCHASE_NUM_CELL_SX, fontWeight: 600, color: BRAND.text.green }}>
-                          {fmtAmt(purchase.payment)}
+                        <TableCell sx={{ ...PURCHASE_NUM_CELL_SX, fontWeight: 600, color: isPendingRow ? '#94a3b8' : BRAND.text.green }}>
+                          {isPendingRow ? '—' : fmtAmt(purchase.payment)}
                         </TableCell>
                         <TableCell align="center">
                           <Chip
-                            label={purchase.payment_type || '—'}
+                            label={isPendingRow ? 'STOCK IN' : (purchase.payment_type || '—')}
                             size="small"
                             sx={{
                               height: 22,
                               fontSize: '0.68rem',
                               fontWeight: 700,
                               borderRadius: '4px',
-                              bgcolor: '#f1f5f9',
-                              color: '#475569',
+                              bgcolor: isPendingRow ? '#fff7ed' : '#f1f5f9',
+                              color: isPendingRow ? '#c2410c' : '#475569',
                             }}
                           />
                         </TableCell>
@@ -3875,13 +4002,36 @@ function PurchasesPageContent() {
                           {purchase.updated_by_user?.full_name || '—'}
                         </TableCell>
                         <TableCell align="center" sx={{ p: 0.4, whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
-                          <Stack direction="row" spacing={0} justifyContent="center" flexWrap="nowrap">
+                          <Stack direction="row" spacing={0.25} justifyContent="center" alignItems="center" flexWrap="nowrap">
+                            {isPendingRow && (
+                              <Tooltip title="Step 2: Enter Invoice Rates, Discount, Carriage & Post Finances">
+                                <Button
+                                  size="small"
+                                  variant="contained"
+                                  color="success"
+                                  onMouseEnter={() => prefetchPurchaseForEdit(purchase.pur_id)}
+                                  onClick={() => handleEdit(purchase)}
+                                  sx={{
+                                    textTransform: 'none',
+                                    fontWeight: 700,
+                                    fontSize: '0.7rem',
+                                    py: 0.25,
+                                    px: 1,
+                                    minWidth: 'auto',
+                                    borderRadius: '6px',
+                                    mr: 0.25,
+                                  }}
+                                >
+                                  Confirm
+                                </Button>
+                              </Tooltip>
+                            )}
                             <Tooltip title="View Details">
                               <IconButton size="small" color="primary" onClick={() => handleViewPurchase(purchase)} sx={{ p: 0.4 }}>
                                 <EyeIcon sx={{ fontSize: 17 }} />
                               </IconButton>
                             </Tooltip>
-                            <Tooltip title="Edit Purchase">
+                            <Tooltip title={isPendingRow ? 'Edit / Confirm Purchase' : 'Edit Purchase'}>
                               <IconButton
                                 size="small"
                                 sx={{ color: '#f59e0b', p: 0.4 }}
@@ -3899,7 +4049,8 @@ function PurchasesPageContent() {
                           </Stack>
                         </TableCell>
                       </TableRow>
-                    ))
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>
@@ -3975,14 +4126,29 @@ function PurchasesPageContent() {
                   <ArrowLeftIcon />
                 </button>
                 <div>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
                     <h2 className="text-2xl font-bold text-gray-900">
                       {editingPurchase
-                        ? 'Edit Purchase'
+                        ? ((editingPurchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING'
+                          ? `Confirm Pending Purchase #${editingPurchase.pur_id}`
+                          : `Edit Purchase #${editingPurchase.pur_id}`)
                         : purchaseType === 'return'
                           ? 'Create Purchase Return'
                           : 'Create New Purchase'}
                     </h2>
+                    {editingPurchase && (editingPurchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING' && (
+                      <Chip
+                        label="PENDING — Stock Already In"
+                        size="small"
+                        sx={{
+                          bgcolor: '#fef3c7',
+                          color: '#b45309',
+                          border: '1px solid #f59e0b',
+                          fontWeight: 700,
+                          fontSize: '0.75rem',
+                        }}
+                      />
+                    )}
                     {hasDraft && !editingPurchase && (
                       <Chip
                         label="Draft Saved"
@@ -3995,10 +4161,12 @@ function PurchasesPageContent() {
                   </Box>
                   <p className="text-gray-600 mt-1">
                     {editingPurchase
-                      ? 'Update purchase information'
+                      ? ((editingPurchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING'
+                        ? 'Step 2: Stock is already in store. Enter confirmed Invoice No., Base Rates, Discount, Carriage & Payment, then click "Confirm Invoice & Post Finances".'
+                        : 'Update purchase information')
                       : purchaseType === 'return'
                         ? 'Return items from an existing purchase'
-                        : 'Select products and create purchase order'}
+                        : 'Step 1: Add glass products for Stock In (Save as Pending), or enter full rates to Save & Finalize immediately'}
                   </p>
                 </div>
               </div>
@@ -4193,6 +4361,28 @@ function PurchasesPageContent() {
 
                 </Grid>
               </Box>
+
+              {/* Two-Step Workflow Status Banner */}
+              {editingPurchase && (editingPurchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING' && (
+                <Box sx={{ px: 3, pt: 2 }}>
+                  <Alert
+                    severity="warning"
+                    sx={{
+                      borderRadius: 2,
+                      border: '1px solid #f59e0b',
+                      bgcolor: '#fffbeb',
+                      '& .MuiAlert-message': { width: '100%' },
+                    }}
+                  >
+                    <Typography variant="body2" sx={{ fontWeight: 700, color: '#92400e' }}>
+                      Step 2 — Pending Purchase #{editingPurchase.pur_id} (Stock Already In Store · No Finance/Ledger Entries Posted Yet)
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: '#78350f', display: 'block', mt: 0.25 }}>
+                      When the company invoice is received, enter the confirmed Base Rates, Discount, Carriage Charges, Loading/Labour, Invoice No. &amp; Payments below, then click <strong>Confirm Invoice &amp; Post Finances</strong> to finalize and create all ledger entries.
+                    </Typography>
+                  </Alert>
+                </Box>
+              )}
 
               {/* Supplier, date, invoice — sales-style row */}
               <Box sx={{ px: 3, pt: 2, pb: 1, borderBottom: 1, borderColor: 'divider' }}>
@@ -5729,7 +5919,7 @@ function PurchasesPageContent() {
                 </Box>
 
                 {/* Form Actions */}
-                <Box sx={{ p: 3, borderTop: 1, borderColor: 'divider', display: 'flex', justifyContent: 'flex-end', gap: 2 }}>
+                <Box sx={{ p: 3, borderTop: 1, borderColor: 'divider', display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 1.5 }}>
                   <Button
                     type="button"
                     variant="contained"
@@ -5759,18 +5949,64 @@ function PurchasesPageContent() {
                   )}
                   <Button
                     type="button"
-                    onClick={() => setCurrentView('list')}
+                    onClick={() => {
+                      setEditingPurchase(null);
+                      setCurrentView('list');
+                    }}
                     variant="outlined"
                     tabIndex={-1}
                     sx={{ px: 3, py: 1.5 }}
                   >
                     Back to List
                   </Button>
+
+                  {/* Step 1: Save as Pending (Stock In Only — no rates/finances yet) */}
+                  {purchaseType === 'new' && (!editingPurchase || (editingPurchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING') && (
+                    <Button
+                      type="button"
+                      disabled={isSubmitting}
+                      variant={editingPurchase ? 'outlined' : 'contained'}
+                      startIcon={isSubmitting ? <CircularProgress size={18} /> : <PackageIcon />}
+                      onClick={(ev) => {
+                        if (purchaseSubmitInFlightRef.current || isSubmitting) {
+                          ev.preventDefault();
+                          ev.stopPropagation();
+                          return;
+                        }
+                        handleSubmit(ev, 'PENDING');
+                      }}
+                      sx={editingPurchase
+                        ? {
+                            px: 3,
+                            py: 1.5,
+                            fontWeight: 700,
+                            borderColor: '#d97706',
+                            color: '#b45309',
+                            bgcolor: '#fffbeb',
+                            '&:hover': { borderColor: '#b45309', bgcolor: '#fef3c7' },
+                          }
+                        : {
+                            px: 3.5,
+                            py: 1.5,
+                            fontWeight: 700,
+                            bgcolor: '#d97706',
+                            color: '#ffffff',
+                            pointerEvents: isSubmitting ? 'none' : 'auto',
+                            '&:hover': { bgcolor: '#b45309' },
+                          }}
+                    >
+                      {isSubmitting
+                        ? 'Saving...'
+                        : (editingPurchase ? 'Update Pending (Stock Only)' : 'Save as Pending (Stock In)')}
+                    </Button>
+                  )}
+
+                  {/* Step 2 / Full Save: Confirm Invoice & Post All Finances */}
                   <Button
                     type="submit"
                     disabled={isSubmitting}
                     variant="contained"
-                    startIcon={isSubmitting ? <CircularProgress size={20} /> : null}
+                    startIcon={isSubmitting ? <CircularProgress size={20} /> : <CheckIcon />}
                     onClick={(ev) => {
                       if (purchaseSubmitInFlightRef.current || isSubmitting) {
                         ev.preventDefault();
@@ -5780,14 +6016,27 @@ function PurchasesPageContent() {
                     sx={{
                       px: 4,
                       py: 1.5,
-                      bgcolor: 'secondary.main',
+                      fontWeight: 700,
+                      bgcolor: editingPurchase && (editingPurchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING'
+                        ? '#15803d'
+                        : 'secondary.main',
                       pointerEvents: isSubmitting ? 'none' : 'auto',
-                      '&:hover': { bgcolor: 'secondary.dark' }
+                      '&:hover': {
+                        bgcolor: editingPurchase && (editingPurchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING'
+                          ? '#166534'
+                          : 'secondary.dark',
+                      }
                     }}
                   >
                     {isSubmitting
-                      ? (editingPurchase ? 'Updating...' : 'Saving...')
-                      : (editingPurchase ? 'Update Purchase' : 'Save')}
+                      ? (editingPurchase
+                        ? ((editingPurchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING' ? 'Confirming...' : 'Updating...')
+                        : 'Saving...')
+                      : (editingPurchase
+                        ? ((editingPurchase.purchase_status || 'CONFIRMED').toUpperCase() === 'PENDING'
+                          ? 'Confirm Invoice & Post Finances'
+                          : 'Update Purchase')
+                        : (purchaseType === 'return' ? 'Save Return' : 'Save & Finalize'))}
                   </Button>
                 </Box>
               </Box>
