@@ -1795,8 +1795,8 @@ function PurchasesPageContent() {
       // Formula: cost rate = purchase rate + temper amount + labour/sq.ft + carriage/sq.ft
       const costRate = Number((purchaseRate + temperAmt + otherExpensesPerSqFt).toFixed(2));
       const qnty = parseFloat(d.qnty || 0);
-      // Row Amount & Subtotal are calculated on Base Rate
-      const totalAmount = Number((qnty * baseRate).toFixed(2));
+      // Row Amount & Subtotal include both Base Rate and Temper Amount per sq ft
+      const totalAmount = Number((qnty * (baseRate + temperAmt)).toFixed(2));
 
       return {
         ...d,
@@ -2055,7 +2055,8 @@ function PurchasesPageContent() {
     const hasExplicitCrate = productFormData.crate !== '' && productFormData.crate !== undefined && productFormData.crate !== null;
     const crateVal = hasExplicitCrate ? parseFloat(productFormData.crate || 0) : baseRateVal;
     const qntyVal = parseFloat(productFormData.qnty || 1);
-    const totalAmount = qntyVal * baseRateVal;
+    const temperAmtVal = parseFloat(productFormData.temper_amount || 0);
+    const totalAmount = qntyVal * (baseRateVal + temperAmtVal);
 
     const newDetail = {
       id: Date.now(), // Unique ID for each addition
@@ -5114,7 +5115,7 @@ function PurchasesPageContent() {
                         <TextField
                           fullWidth
                           size="small"
-                          value={(parseFloat(productFormData.qnty || 0) * parseFloat(productFormData.base_rate || productFormData.crate || productFormData.unit_rate || 0)).toFixed(2)}
+                          value={(parseFloat(productFormData.qnty || 0) * (parseFloat(productFormData.base_rate || productFormData.crate || productFormData.unit_rate || 0) + parseFloat(productFormData.temper_amount || 0))).toFixed(2)}
                           InputProps={{ readOnly: true }}
                           sx={PURCHASE_ENTRY_CONTROL_SX}
                         />
@@ -5136,7 +5137,7 @@ function PurchasesPageContent() {
                           variant="contained"
                           id="add-product-btn"
                           onClick={addProductToPurchase}
-                          disabled={!productFormData.qnty || !(productFormData.crate || productFormData.base_rate || productFormData.unit_rate)}
+                          disabled={!selectedProduct || !productFormData.qnty}
                           sx={{
                             bgcolor: BRAND.primary.blue,
                             color: 'white',
@@ -5366,7 +5367,7 @@ function PurchasesPageContent() {
                                             unit_rate: newCrate,
                                             cost_rate: computedCost,
                                             original_cost_rate: (crateVal + tempVal).toFixed(2),
-                                            total_amount: (parseFloat(d.qnty || 0) * baseVal).toFixed(2)
+                                            total_amount: (parseFloat(d.qnty || 0) * (baseVal + tempVal)).toFixed(2)
                                           };
                                         });
                                         return { ...prev, purchase_details: updatedDetails };
