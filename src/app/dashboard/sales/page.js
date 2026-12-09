@@ -61,6 +61,7 @@ import {
   Divider,
   Pagination,
   Switch,
+  Checkbox,
   FormControlLabel
 } from '@mui/material';
 
@@ -426,6 +427,7 @@ const EMPTY_PRODUCT_FORM_DATA = {
   calc_height: '',
   pieces: 1,
   comments: '',
+  is_tempered: false,
   selected_addons: [],
 };
 
@@ -442,6 +444,7 @@ const normalizeProductFormData = (data) => ({
   calc_height: data?.calc_height ?? EMPTY_PRODUCT_FORM_DATA.calc_height,
   pieces: data?.pieces ?? EMPTY_PRODUCT_FORM_DATA.pieces,
   comments: data?.comments ?? EMPTY_PRODUCT_FORM_DATA.comments,
+  is_tempered: Boolean(data?.is_tempered),
   selected_addons: Array.isArray(data?.selected_addons) ? data.selected_addons : [],
 });
 
@@ -532,7 +535,7 @@ const SALE_ENTRY_ROW2_SX = {
   gridTemplateColumns: {
     xs: '1fr',
     sm: 'repeat(2, minmax(0, 1fr))',
-    md: 'minmax(0, 2fr) minmax(0, 0.72fr) minmax(0, 0.72fr) minmax(0, 0.45fr) minmax(0, 0.7fr) minmax(0, 0.85fr) minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1fr) 44px',
+    md: 'minmax(0, 1.9fr) 74px minmax(0, 0.7fr) minmax(0, 0.7fr) minmax(0, 0.45fr) minmax(0, 0.68fr) minmax(0, 0.82fr) minmax(0, 0.85fr) minmax(0, 0.85fr) minmax(0, 0.95fr) 44px',
   },
   gap: { xs: 1.25, md: 1 },
   alignItems: 'end',
@@ -2652,6 +2655,7 @@ function SalesPageContent() {
       pro_id: formSelectedProduct.pro_id,
       pro_title: itemTitle,
       is_general: isGeneral,
+      is_tempered: productFormData.is_tempered ? 1 : 0,
       storeid: store.storeid,
       store_name: store.store_name,
       width_in: w || '',
@@ -3087,6 +3091,7 @@ function SalesPageContent() {
             serial_no: sNo,
             pro_id: item.pro_id,
             pro_title: item.product ? item.product.pro_title : 'Unknown Product',
+            is_tempered: Number(item.is_tempered) === 1 || item.is_tempered === true ? 1 : 0,
             quantity: parseFloat(item.qnty || 0),
             rate: parseFloat(item.unit_rate || 0),
             amount: parseFloat(item.total_amount || 0),
@@ -3723,6 +3728,7 @@ function SalesPageContent() {
             calc_width: product.calc_width || null,
             calc_height: product.calc_height || null,
             pro_id: product.pro_id,
+            is_tempered: product.is_tempered ? 1 : 0,
             vehicle_no: String(sNo),
             size: finalSize,
             qnty: product.quantity,
@@ -6028,6 +6034,7 @@ function SalesPageContent() {
             serial_no: sNo,
             pro_id: detail.pro_id,
             pro_title: detail.product?.pro_title || detail.product?.pro_name || 'Unknown Product',
+            is_tempered: Number(detail.is_tempered) === 1 || detail.is_tempered === true ? 1 : 0,
             storeid: orderData.store_id,
             store_name: stores.find(s => s.storeid === orderData.store_id)?.store_name || 'Store',
             quantity: parseFloat(detail.qnty) || 0,
@@ -6729,6 +6736,7 @@ function SalesPageContent() {
           serial_no: detail.serial_no || detail.vehicle_no || (detail.size ? detail.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) || (index + 1),
           pro_id: detail.pro_id,
           pro_title: detail.product?.pro_title || detail.pro_title || `Product #${detail.pro_id}`,
+          is_tempered: Number(detail.is_tempered) === 1 || detail.is_tempered === true ? 1 : 0,
           storeid: detailStoreId || '',
           store_name: matchingStore?.store_name || detail.store?.store_name || '',
           quantity: parseFloat(detail.qnty),
@@ -7919,6 +7927,41 @@ function SalesPageContent() {
                   />
                 </Box>
 
+                {/* TEMPERED CHECKBOX (1 = Tempered stock, 0 = Simple/Non-Tempered stock) */}
+                <Box sx={SALE_ENTRY_CELL_SX}>
+                  <Typography sx={{ ...SALE_ENTRY_LABEL_SX, justifyContent: 'center' }}>
+                    TEMP
+                  </Typography>
+                  <Tooltip title="Check for Tempered glass (deducts Tempered stock). Unchecked = Simple / Non-Tempered glass.">
+                    <Box
+                      onClick={() => setProductFormData(prev => ({ ...prev, is_tempered: !prev.is_tempered }))}
+                      sx={{
+                        height: 40,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderRadius: '4px',
+                        border: productFormData.is_tempered ? '1.5px solid #0284c7' : '1px solid rgba(0, 0, 0, 0.23)',
+                        bgcolor: productFormData.is_tempered ? '#e0f2fe' : '#fff',
+                        cursor: 'pointer',
+                        userSelect: 'none',
+                        px: 0.5,
+                        transition: 'all 0.15s',
+                        '&:hover': { borderColor: '#0284c7' },
+                      }}
+                    >
+                      <Checkbox
+                        id="sale-tempered-checkbox"
+                        size="small"
+                        checked={Boolean(productFormData.is_tempered)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setProductFormData(prev => ({ ...prev, is_tempered: e.target.checked }))}
+                        sx={{ p: 0.25, color: '#64748b', '&.Mui-checked': { color: '#0284c7' } }}
+                      />
+                    </Box>
+                  </Tooltip>
+                </Box>
+
                 {/* WIDTH (IN) */}
                 <Box sx={SALE_ENTRY_CELL_SX}>
                   <Typography sx={SALE_ENTRY_LABEL_SX}>
@@ -8671,9 +8714,31 @@ function SalesPageContent() {
                                 );
                                 if (isRepeated) {
                                   return (
-                                    <Typography variant="body2" sx={{ color: '#94a3b8', fontStyle: 'italic', fontSize: '0.8rem' }}>
-                                      "
-                                    </Typography>
+                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                      <Typography variant="body2" sx={{ color: '#94a3b8', fontStyle: 'italic', fontSize: '0.8rem' }}>
+                                        "
+                                      </Typography>
+                                      <Tooltip title={product.is_tempered ? 'Tempered (click to switch to Simple)' : 'Simple (click to switch to Tempered)'}>
+                                        <Chip
+                                          size="small"
+                                          clickable
+                                          label={product.is_tempered ? 'Temp' : 'Simple'}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setProductTableData(prev => prev.map(row => row.id === product.id ? { ...row, is_tempered: row.is_tempered ? 0 : 1 } : row));
+                                          }}
+                                          sx={{
+                                            height: 18,
+                                            fontSize: '0.62rem',
+                                            fontWeight: 700,
+                                            bgcolor: product.is_tempered ? '#e0f2fe' : '#f1f5f9',
+                                            color: product.is_tempered ? '#0369a1' : '#64748b',
+                                            border: product.is_tempered ? '1px solid #38bdf8' : '1px solid #cbd5e1',
+                                            '& .MuiChip-label': { px: 0.6 },
+                                          }}
+                                        />
+                                      </Tooltip>
+                                    </Box>
                                   );
                                 }
                                 if (product.is_general || product.pro_id === 3 || product.pro_title === 'General Product') {
@@ -8703,7 +8768,31 @@ function SalesPageContent() {
                                     />
                                   );
                                 }
-                                return product.pro_title;
+                                return (
+                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                                    <span>{product.pro_title}</span>
+                                    <Tooltip title={product.is_tempered ? 'Tempered (click to switch to Simple)' : 'Simple (click to switch to Tempered)'}>
+                                      <Chip
+                                        size="small"
+                                        clickable
+                                        label={product.is_tempered ? 'Temp' : 'Simple'}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setProductTableData(prev => prev.map(row => row.id === product.id ? { ...row, is_tempered: row.is_tempered ? 0 : 1 } : row));
+                                        }}
+                                        sx={{
+                                          height: 18,
+                                          fontSize: '0.62rem',
+                                          fontWeight: 700,
+                                          bgcolor: product.is_tempered ? '#e0f2fe' : '#f1f5f9',
+                                          color: product.is_tempered ? '#0369a1' : '#64748b',
+                                          border: product.is_tempered ? '1px solid #38bdf8' : '1px solid #cbd5e1',
+                                          '& .MuiChip-label': { px: 0.6 },
+                                        }}
+                                      />
+                                    </Tooltip>
+                                  </Box>
+                                );
                               })()}
                             </TableCell>
                             <TableCell sx={{ py: 1 }}>

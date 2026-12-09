@@ -130,6 +130,7 @@ const EMPTY_PRODUCT_FORM_DATA = {
   unit_rate: '',
   crate: '',
   temper_amount: '',
+  is_tempered: 0,
   cost_rate: '',
   comments: '',
 };
@@ -143,6 +144,7 @@ const normalizeProductFormData = (data) => ({
   unit_rate: data?.unit_rate ?? '',
   crate: data?.crate ?? '',
   temper_amount: data?.temper_amount ?? '',
+  is_tempered: (parseFloat(data?.temper_amount || 0) > 0 || Number(data?.is_tempered) === 1 || data?.is_tempered === true) ? 1 : 0,
   cost_rate: data?.cost_rate ?? '',
   comments: data?.comments ?? '',
 });
@@ -239,6 +241,7 @@ function slimPurchaseDetailsForApi(details) {
     prate: d.prate,
     crate: d.crate,
     temper_amount: d.temper_amount,
+    is_tempered: (parseFloat(d.temper_amount || 0) > 0 || Number(d.is_tempered) === 1 || d.is_tempered === true) ? 1 : 0,
     comments: d.comments,
     total_amount: d.total_amount,
     store_id: d.store_id,
@@ -1806,6 +1809,7 @@ function PurchasesPageContent() {
         rate: purchaseRate.toString(),
         original_crate: baseRate.toString(),
         temper_amount: d.temper_amount || '',
+        is_tempered: (temperAmt > 0 || Number(d.is_tempered) === 1 || d.is_tempered === true) ? 1 : 0,
         cost_rate: costRate.toString(),
         original_cost_rate: (purchaseRate + temperAmt).toString(),
         total_amount: totalAmount.toFixed(2),
@@ -2074,6 +2078,7 @@ function PurchasesPageContent() {
       crate: crateVal.toString(),
       original_crate: baseRateVal.toString(),
       temper_amount: productFormData.temper_amount || '',
+      is_tempered: (temperAmtVal > 0 || Number(productFormData.is_tempered) === 1 || productFormData.is_tempered === true) ? 1 : 0,
       comments: productFormData.comments || '',
       cost_rate: productFormData.cost_rate || crateVal.toString(),
       original_cost_rate: productFormData.cost_rate || crateVal.toString(),
@@ -2784,6 +2789,7 @@ function PurchasesPageContent() {
       dc_no: purchase.dc_no || '',
       purchase_details: (purchase.purchase_details || []).map((detail) => ({
         ...detail,
+        is_tempered: (parseFloat(detail.temper_amount || 0) > 0 || Number(detail.is_tempered) === 1 || detail.is_tempered === true) ? 1 : 0,
         store_id: detail.store_id || purchase.store_id?.toString() || '',
       })),
     });
@@ -5035,7 +5041,30 @@ function PurchasesPageContent() {
                       </Box>
 
                       <Box sx={PURCHASE_ENTRY_CELL_SX}>
-                        <Typography sx={PURCHASE_ENTRY_LABEL_SX}>TEMPER AMOUNT</Typography>
+                        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.75, minHeight: 22 }}>
+                          <Typography sx={{ ...PURCHASE_ENTRY_LABEL_SX, mb: 0 }}>TEMPER AMT</Typography>
+                          <Tooltip title="Checked = Tempered Stock (1). Auto-checks when Temper Amt > 0; can also be checked manually for Pending Stock-In.">
+                            <FormControlLabel
+                              sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: '0.68rem', fontWeight: 700, color: (productFormData.is_tempered || parseFloat(productFormData.temper_amount || 0) > 0) ? '#0369a1' : '#64748b' } }}
+                              control={
+                                <Checkbox
+                                  size="small"
+                                  checked={Boolean(productFormData.is_tempered) || parseFloat(productFormData.temper_amount || 0) > 0}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setProductFormData(prev => ({
+                                      ...prev,
+                                      is_tempered: checked ? 1 : 0,
+                                      ...(checked ? {} : { temper_amount: '' }),
+                                    }));
+                                  }}
+                                  sx={{ p: 0.25, mr: 0.25 }}
+                                />
+                              }
+                              label="Temp"
+                            />
+                          </Tooltip>
+                        </Box>
                         <TextField
                           id="temper-amount-input"
                           fullWidth
@@ -5051,6 +5080,7 @@ function PurchasesPageContent() {
                             setProductFormData(prev => ({
                               ...prev,
                               temper_amount: newTemp,
+                              is_tempered: tempAmt > 0 ? 1 : 0,
                               cost_rate: calculatedCost
                             }));
                           }}
@@ -5379,23 +5409,44 @@ function PurchasesPageContent() {
                                   />
                                 </TableCell>
                                 <TableCell>
-                                  <TextField
-                                    type="number"
-                                    placeholder="0.00"
-                                    value={detail.temper_amount || ''}
-                                    onChange={(e) => {
-                                      const newTemp = e.target.value;
-                                      setFormData(prev => {
-                                        const updatedDetails = prev.purchase_details.map((d, i) =>
-                                          i === index ? { ...d, temper_amount: newTemp } : d
-                                        );
-                                        return { ...prev, purchase_details: recomputeAllPurchaseDetails(updatedDetails, prev) };
-                                      });
-                                    }}
-                                    inputProps={{ min: 0, step: "any" }}
-                                    size="small"
-                                    sx={{ width: 85 }}
-                                  />
+                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                    <TextField
+                                      type="number"
+                                      placeholder="0.00"
+                                      value={detail.temper_amount || ''}
+                                      onChange={(e) => {
+                                        const newTemp = e.target.value;
+                                        const tempNum = parseFloat(newTemp || 0);
+                                        setFormData(prev => {
+                                          const updatedDetails = prev.purchase_details.map((d, i) =>
+                                            i === index ? { ...d, temper_amount: newTemp, is_tempered: tempNum > 0 ? 1 : 0 } : d
+                                          );
+                                          return { ...prev, purchase_details: recomputeAllPurchaseDetails(updatedDetails, prev) };
+                                        });
+                                      }}
+                                      inputProps={{ min: 0, step: "any" }}
+                                      size="small"
+                                      sx={{ width: 78 }}
+                                    />
+                                    <Tooltip title={Number(detail.is_tempered) === 1 || parseFloat(detail.temper_amount || 0) > 0 ? 'Tempered Stock (1)' : 'Simple / Non-Tempered (0)'}>
+                                      <Checkbox
+                                        size="small"
+                                        checked={Number(detail.is_tempered) === 1 || parseFloat(detail.temper_amount || 0) > 0}
+                                        onChange={(e) => {
+                                          const checked = e.target.checked;
+                                          setFormData(prev => {
+                                            const updatedDetails = prev.purchase_details.map((d, i) =>
+                                              i === index
+                                                ? { ...d, is_tempered: checked ? 1 : 0, ...(checked ? {} : { temper_amount: '' }) }
+                                                : d
+                                            );
+                                            return { ...prev, purchase_details: recomputeAllPurchaseDetails(updatedDetails, prev) };
+                                          });
+                                        }}
+                                        sx={{ p: 0.25, color: '#64748b', '&.Mui-checked': { color: '#0284c7' } }}
+                                      />
+                                    </Tooltip>
+                                  </Box>
                                 </TableCell>
                                 <TableCell>
                                   <TextField

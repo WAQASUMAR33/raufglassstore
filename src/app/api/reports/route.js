@@ -4,6 +4,7 @@ import { initBranchScope } from '@/lib/branch-server';
 import { sumSaleReportSummary } from '@/lib/sale-report-amounts';
 import { isEmployeeExpense } from '@/lib/employee-expense-helper';
 import { getAssetsList } from '@/lib/assets-helper';
+import { attachTemperedStockFields } from '@/lib/storeStock';
 
 
 // Helper to parse dates in Pakistan Standard Time (UTC+5)
@@ -863,7 +864,7 @@ async function getOrderReport(startDate, endDate) {
 
 // Stock Report - Current stock levels
 async function getStockReport() {
-  const products = await prisma.product.findMany({
+  const rawProducts = await prisma.product.findMany({
     include: {
       category: true,
       sub_category: true,
@@ -879,6 +880,29 @@ async function getStockReport() {
     ]
   });
 
+  // Attach tempered_stock_quantity & total_stock_quantity across all store_stocks in 1 batched query
+  const allStoreStockRows = rawProducts.flatMap((p) => p.store_stocks || []);
+  const enrichedStoreStocks = await attachTemperedStockFields(allStoreStockRows, prisma);
+  const enrichedByKey = new Map(enrichedStoreStocks.map((r) => [`${r.store_id}:${r.pro_id}`, r]));
+
+  const products = rawProducts.map((p) => ({
+    ...p,
+    store_stocks: (p.store_stocks || []).map((ss) => {
+      const e = enrichedByKey.get(`${ss.store_id}:${ss.pro_id}`);
+      const simple = Number(parseFloat(ss.stock_quantity || 0) || 0);
+      const tempered = Number(parseFloat(e?.tempered_stock_quantity || 0) || 0);
+      return {
+        ...ss,
+        stock_quantity: simple,
+        tempered_stock_quantity: tempered,
+        total_stock_quantity: Number((simple + tempered).toFixed(2)),
+      };
+    }),
+  }));
+
+  const getProductStockTotal = (p) =>
+    p.store_stocks?.reduce((sum, ss) => sum + (parseFloat(ss.stock_quantity || 0) + parseFloat(ss.tempered_stock_quantity || 0)), 0) || 0;
+
   // Group by category
   const stockByCategory = {};
 
@@ -886,10 +910,10 @@ async function getStockReport() {
     const catName = product.category?.cat_name || 'Uncategorized';
     const catId = product.cat_id;
 
-    // Calculate total stock from all stores for this product
-    const totalStockQty = product.store_stocks?.reduce((sum, storeStock) => {
-      return sum + (storeStock.stock_quantity || 0);
-    }, 0) || 0;
+    // Calculate total stock (Simple + Tempered) from all stores for this product
+    const simpleStockQty = product.store_stocks?.reduce((sum, ss) => sum + (parseFloat(ss.stock_quantity || 0)), 0) || 0;
+    const temperedStockQty = product.store_stocks?.reduce((sum, ss) => sum + (parseFloat(ss.tempered_stock_quantity || 0)), 0) || 0;
+    const totalStockQty = Number((simpleStockQty + temperedStockQty).toFixed(2));
 
     if (!stockByCategory[catId]) {
       stockByCategory[catId] = {
@@ -898,49 +922,48 @@ async function getStockReport() {
         products: [],
         totalProducts: 0,
         totalStock: 0,
+        totalSimpleStock: 0,
+        totalTemperedStock: 0,
         totalValue: 0
       };
     }
 
-    // Use actual store stock quantity instead of pro_stock_qnty
+    // Use actual store stock quantity (Simple + Tempered)
     const stockValue = totalStockQty * parseFloat(product.pro_cost_price || 0);
 
     // Add calculated stock quantity to product object
     const productWithStock = {
       ...product,
-      actualStockQty: totalStockQty, // Add calculated stock
-      pro_stock_qnty: totalStockQty, // Override with actual stock for compatibility
+      simpleStockQty,
+      temperedStockQty,
+      actualStockQty: totalStockQty,
+      pro_stock_qnty: totalStockQty,
       stockValue
     };
 
     stockByCategory[catId].products.push(productWithStock);
     stockByCategory[catId].totalProducts++;
     stockByCategory[catId].totalStock += totalStockQty;
+    stockByCategory[catId].totalSimpleStock += simpleStockQty;
+    stockByCategory[catId].totalTemperedStock += temperedStockQty;
     stockByCategory[catId].totalValue += stockValue;
   });
 
   const reportData = Object.values(stockByCategory);
 
-  // Calculate summary using actual store stock
+  // Calculate summary using actual store stock (Simple + Tempered)
   const summary = {
     totalProducts: products.length,
     totalCategories: reportData.length,
-    totalStock: products.reduce((sum, p) => {
-      const actualStock = p.store_stocks?.reduce((storeSum, ss) => storeSum + (ss.stock_quantity || 0), 0) || 0;
-      return sum + actualStock;
-    }, 0),
-    totalStockValue: products.reduce((sum, p) => {
-      const actualStock = p.store_stocks?.reduce((storeSum, ss) => storeSum + (ss.stock_quantity || 0), 0) || 0;
-      return sum + (actualStock * parseFloat(p.pro_cost_price || 0));
-    }, 0),
+    totalSimpleStock: products.reduce((sum, p) => sum + (p.store_stocks?.reduce((s, ss) => s + parseFloat(ss.stock_quantity || 0), 0) || 0), 0),
+    totalTemperedStock: products.reduce((sum, p) => sum + (p.store_stocks?.reduce((s, ss) => s + parseFloat(ss.tempered_stock_quantity || 0), 0) || 0), 0),
+    totalStock: products.reduce((sum, p) => sum + getProductStockTotal(p), 0),
+    totalStockValue: products.reduce((sum, p) => sum + (getProductStockTotal(p) * parseFloat(p.pro_cost_price || 0)), 0),
     lowStockItems: products.filter(p => {
-      const actualStock = p.store_stocks?.reduce((storeSum, ss) => storeSum + (ss.stock_quantity || 0), 0) || 0;
+      const actualStock = getProductStockTotal(p);
       return actualStock < 10 && actualStock > 0;
     }).length,
-    outOfStockItems: products.filter(p => {
-      const actualStock = p.store_stocks?.reduce((storeSum, ss) => storeSum + (ss.stock_quantity || 0), 0) || 0;
-      return actualStock === 0;
-    }).length
+    outOfStockItems: products.filter(p => getProductStockTotal(p) === 0).length
   };
 
   return NextResponse.json({ products, stockByCategory: reportData, summary });

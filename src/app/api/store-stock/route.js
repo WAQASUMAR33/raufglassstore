@@ -6,6 +6,8 @@ import {
   getLowStockProducts,
   transferStock,
   updateStoreStock,
+  ensureStoreStocksTemperedColumn,
+  attachTemperedStockFields,
 } from '@/lib/storeStock';
 import { initBranchScope } from '@/lib/branch-server';
 
@@ -66,14 +68,27 @@ export async function GET(request) {
             }
           }
         });
+        const allFlatStocks = stores.flatMap((s) => s.storeStocks || []);
+        const enrichedFlat = await attachTemperedStockFields(allFlatStocks, prisma);
+        const enrichedMap = new Map(enrichedFlat.map((r) => [`${r.store_id}:${r.pro_id}`, r]));
+        stores = stores.map((s) => {
+          const enrichedRows = (s.storeStocks || []).map((row) => enrichedMap.get(`${row.store_id}:${row.pro_id}`) || row);
+          return {
+            ...s,
+            storeStocks: enrichedRows,
+            store_stocks: enrichedRows,
+          };
+        });
       } catch (e) {
         // Fallback to raw SQL if relation doesn't work
+        await ensureStoreStocksTemperedColumn(prisma);
         const rows = await prisma.$queryRaw`
           SELECT 
             s.*,
             ss.store_stock_id,
             ss.pro_id,
             ss.stock_quantity,
+            ss.tempered_stock_quantity,
             p.pro_id as product_pro_id,
             p.pro_title as product_pro_title,
             p.pro_unit as product_pro_unit,
@@ -100,11 +115,15 @@ export async function GET(request) {
             acc.push(store);
           }
           if (row.store_stock_id) {
+            const simple = Number(parseFloat(row.stock_quantity || 0) || 0);
+            const tempered = Number(parseFloat(row.tempered_stock_quantity || 0) || 0);
             store.store_stocks.push({
               store_stock_id: row.store_stock_id,
               store_id: row.store_id,
               pro_id: row.pro_id,
-              stock_quantity: row.stock_quantity,
+              stock_quantity: simple,
+              tempered_stock_quantity: tempered,
+              total_stock_quantity: Number((simple + tempered).toFixed(2)),
               product: {
                 pro_id: row.product_pro_id,
                 pro_title: row.product_pro_title,
@@ -179,11 +198,14 @@ export async function POST(request) {
 
   try {
     const body = await request.json();
-    const { store_id, product_id, quantity, operation = 'set', updated_by } = body;
+    const { store_id, product_id, quantity, operation = 'set', updated_by, is_tempered = false } = body;
+    const isTemperedFlag = is_tempered === true || Number(is_tempered) === 1;
 
     if (!store_id || !product_id || quantity === undefined) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
     }
+
+    await ensureStoreStocksTemperedColumn(prisma);
 
     let updatedStock;
     if (operation === 'adjust') {
@@ -193,6 +215,29 @@ export async function POST(request) {
 
       // Perform transaction to ensure atomic update and logging
       updatedStock = await prisma.$transaction(async (tx) => {
+        if (isTemperedFlag) {
+          const curRows = await tx.$queryRawUnsafe(
+            'SELECT tempered_stock_quantity FROM store_stocks WHERE store_id = ? AND pro_id = ? LIMIT 1',
+            storeIdInt,
+            productIdInt
+          );
+          const preQty = curRows?.[0] ? parseFloat(curRows[0].tempered_stock_quantity || 0) : 0;
+          const postQty = Number((preQty + adjQty).toFixed(2));
+          await updateStoreStock(storeIdInt, productIdInt, Math.abs(adjQty), adjQty >= 0 ? 'increment' : 'decrement', updated_by || null, tx, true);
+          await tx.stockAdjustment.create({
+            data: {
+              store_id: storeIdInt,
+              pro_id: productIdInt,
+              quantity: adjQty,
+              pre_quantity: preQty,
+              post_quantity: postQty,
+              updated_by: updated_by || null,
+              reference: 'Manual Adjustment (Tempered)'
+            }
+          });
+          return { store_id: storeIdInt, pro_id: productIdInt, tempered_stock_quantity: postQty };
+        }
+
         // Find existing store stock
         let storeStock = await tx.storeStock.findUnique({
           where: {
@@ -253,9 +298,11 @@ export async function POST(request) {
       updatedStock = await updateStoreStock(
         parseInt(store_id), 
         parseInt(product_id), 
-        parseInt(quantity), 
+        parseFloat(quantity), 
         operation, 
-        updated_by
+        updated_by,
+        null,
+        isTemperedFlag
       );
     }
 

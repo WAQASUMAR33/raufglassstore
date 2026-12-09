@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getNextId } from '@/lib/id-helper';
-import { updateStoreStock, bulkUpdateStoreStock } from '@/lib/storeStock';
+import { updateStoreStock, bulkUpdateStoreStock, ensureStoreStocksTemperedColumn } from '@/lib/storeStock';
 import {
   createLedgerEntry,
   syncAccountBalancesFromEntries,
@@ -98,6 +98,13 @@ async function attachPurchaseStatusToList(client, purchases) {
   }
 }
 
+function resolvePurchaseDetailIsTempered(d) {
+  const temperNum = parseFloat(d?.temper_amount ?? 0);
+  if (Number.isFinite(temperNum) && temperNum > 0) return 1;
+  if (d?.is_tempered === true || Number(d?.is_tempered) === 1) return 1;
+  return 0;
+}
+
 let purchaseDetailMetaChecked = false;
 async function ensurePurchaseDetailMetaColumns(client) {
   if (purchaseDetailMetaChecked) return true;
@@ -112,6 +119,7 @@ async function ensurePurchaseDetailMetaColumns(client) {
       ['base_rate', 'DECIMAL(18,2) NULL'],
       ['cost_rate', 'DECIMAL(18,2) NULL'],
       ['temper_amount', 'DECIMAL(18,2) NULL'],
+      ['is_tempered', 'TINYINT(1) NOT NULL DEFAULT 0'],
       ['comments', 'VARCHAR(255) NULL'],
     ];
     for (const [col, def] of needed) {
@@ -151,16 +159,18 @@ async function savePurchaseDetailMeta(tx, purId, purchaseDetails) {
       const costRate = Number.isFinite(costNum) ? Number(costNum.toFixed(2)) : null;
       const temperNum = parseFloat(d?.temper_amount ?? '');
       const temperAmt = Number.isFinite(temperNum) ? Number(temperNum.toFixed(2)) : null;
+      const isTempered = resolvePurchaseDetailIsTempered(d);
       const comments = d?.comments && String(d.comments).trim() !== '' ? String(d.comments).trim().slice(0, 255) : null;
 
       await tx.$executeRawUnsafe(
-        'UPDATE purchase_details SET width = ?, height = ?, pcs = ?, base_rate = ?, cost_rate = ?, temper_amount = ?, comments = ? WHERE pur_detail_id = ?',
+        'UPDATE purchase_details SET width = ?, height = ?, pcs = ?, base_rate = ?, cost_rate = ?, temper_amount = ?, is_tempered = ?, comments = ? WHERE pur_detail_id = ?',
         w,
         h,
         pcs,
         baseRate,
         costRate,
         temperAmt,
+        isTempered,
         comments,
         rows[i].pur_detail_id
       );
@@ -178,7 +188,7 @@ async function attachPurchaseDetailMeta(client, purchase) {
     const ready = await ensurePurchaseDetailMetaColumns(client);
     if (!ready) return purchase;
     const metaRows = await (client || prisma).$queryRawUnsafe(
-      'SELECT pur_detail_id, width, height, pcs, base_rate, cost_rate, temper_amount, comments FROM purchase_details WHERE pur_id = ?',
+      'SELECT pur_detail_id, width, height, pcs, base_rate, cost_rate, temper_amount, is_tempered, comments FROM purchase_details WHERE pur_id = ?',
       Number(purchase.pur_id)
     );
     const metaById = new Map((metaRows || []).map((r) => [Number(r.pur_detail_id), r]));
@@ -187,6 +197,8 @@ async function attachPurchaseDetailMeta(client, purchase) {
       purchase_details: purchase.purchase_details.map((d) => {
         const m = metaById.get(Number(d.pur_detail_id));
         if (!m) return d;
+        const temperAmtVal = m.temper_amount != null ? Number(m.temper_amount) : (d.temper_amount ?? null);
+        const isTemperedVal = (m.is_tempered != null ? Number(m.is_tempered) === 1 : false) || (Number(temperAmtVal || 0) > 0) ? 1 : 0;
         return {
           ...d,
           width: m.width ?? d.width ?? '',
@@ -194,7 +206,8 @@ async function attachPurchaseDetailMeta(client, purchase) {
           pcs: m.pcs ?? d.pcs ?? null,
           base_rate: m.base_rate != null ? Number(m.base_rate) : (d.base_rate ?? null),
           cost_rate: m.cost_rate != null ? Number(m.cost_rate) : (d.cost_rate ?? null),
-          temper_amount: m.temper_amount != null ? Number(m.temper_amount) : (d.temper_amount ?? null),
+          temper_amount: temperAmtVal,
+          is_tempered: isTemperedVal,
           comments: m.comments ?? d.comments ?? '',
         };
       }),
@@ -394,36 +407,38 @@ function purchaseDetailSignature(details, defaultStoreId) {
       const unitRate = parseFloat(d.unit_rate ?? d.rate ?? 0);
       const crate = parseFloat(d.crate ?? 0);
       const total = parseFloat(d.total_amount ?? 0);
-      return `${d.pro_id}|${storeId}|${qnty}|${unitRate}|${crate}|${total}`;
+      const isTempered = resolvePurchaseDetailIsTempered(d);
+      return `${d.pro_id}|${storeId}|${qnty}|${unitRate}|${crate}|${total}|${isTempered}`;
     })
     .sort()
     .join(';');
 }
 
-/** Net stock change per store (one bulk SQL per store instead of 2× line loops). */
+/** Net stock change per store & tempered bucket (handles Simple <-> Tempered re-classification cleanly). */
 function buildPurchaseStockDeltaByStore(oldDetails, newDetails, defaultStoreId) {
   const deltaMap = new Map();
-  const bump = (storeId, proId, delta) => {
+  const bump = (storeId, proId, isTempered, delta) => {
     const sid = parseInt(storeId, 10);
     const pid = parseInt(proId, 10);
+    const tFlag = isTempered ? 1 : 0;
     if (!sid || !pid || !delta || Number.isNaN(delta)) return;
-    const key = `${sid}:${pid}`;
+    const key = `${sid}:${pid}:${tFlag}`;
     deltaMap.set(key, (deltaMap.get(key) || 0) + delta);
   };
 
   for (const o of oldDetails || []) {
-    bump(o.store_id || defaultStoreId, o.pro_id, -parseFloat(o.qnty || 0));
+    bump(o.store_id || defaultStoreId, o.pro_id, resolvePurchaseDetailIsTempered(o), -parseFloat(o.qnty || 0));
   }
   for (const n of newDetails || []) {
-    bump(n.store_id || defaultStoreId, n.pro_id, parseFloat(n.qnty ?? n.quantity ?? 0));
+    bump(n.store_id || defaultStoreId, n.pro_id, resolvePurchaseDetailIsTempered(n), parseFloat(n.qnty ?? n.quantity ?? 0));
   }
 
   const byStore = new Map();
   for (const [key, delta] of deltaMap) {
     if (Math.abs(delta) < 1e-9) continue;
-    const [storeId, proId] = key.split(':');
+    const [storeId, proId, tFlag] = key.split(':');
     if (!byStore.has(storeId)) byStore.set(storeId, []);
-    byStore.get(storeId).push({ pro_id: parseInt(proId, 10), qnty: delta });
+    byStore.get(storeId).push({ pro_id: parseInt(proId, 10), qnty: delta, is_tempered: Number(tFlag) });
   }
   return byStore;
 }
@@ -1360,9 +1375,10 @@ export async function POST(request) {
       }
     }
 
-    // Ensure purchase_details size/rate columns and purchases.purchase_status column exist BEFORE entering transaction (MySQL ALTER TABLE must run outside tx)
+    // Ensure purchase_details size/rate/is_tempered, purchases.purchase_status, and store_stocks.tempered_stock_quantity columns exist BEFORE entering transaction
     await ensurePurchaseDetailMetaColumns(prisma);
     await ensurePurchaseStatusColumn(prisma);
+    await ensureStoreStocksTemperedColumn(prisma);
 
     // Create purchase with details and ledger entries in a transaction
     const result = await prisma.$transaction(async (tx) => {
@@ -1482,11 +1498,13 @@ export async function POST(request) {
         });
         await savePurchaseDetailMeta(tx, newPurchase.pur_id, purchase_details);
         // Update store stock for each product using per-detail store_id (fallback to purchase-level store_id)
+        // Routes into tempered_stock_quantity if is_tempered = 1 (temper_amount > 0 or checked), else stock_quantity
         const storeStockUpdatePromises = purchase_details.map(async (detail, index) => {
           const detailStoreId = detail.store_id || store_id;
           if (!detailStoreId) return;
           const stockOperation = isReturn ? 'decrement' : 'increment';
-          await updateStoreStock(detailStoreId, detailsData[index].pro_id, detailsData[index].qnty, stockOperation, updated_by, tx);
+          const isTempered = resolvePurchaseDetailIsTempered(detail) === 1;
+          await updateStoreStock(detailStoreId, detailsData[index].pro_id, detailsData[index].qnty, stockOperation, updated_by, tx, isTempered);
         });
         await Promise.all(storeStockUpdatePromises);
 
@@ -2071,9 +2089,10 @@ export async function PUT(request) {
       created_at: body_created_at = null
     } = body;
 
-    // Ensure purchase_details size/rate columns and purchases.purchase_status column exist BEFORE entering transaction
+    // Ensure purchase_details size/rate/is_tempered, purchases.purchase_status, and store_stocks.tempered_stock_quantity columns exist BEFORE entering transaction
     await ensurePurchaseDetailMetaColumns(prisma);
     await ensurePurchaseStatusColumn(prisma);
+    await ensureStoreStocksTemperedColumn(prisma);
 
     const existingPurchaseStatus = id ? await getPurchaseStatus(prisma, id) : 'CONFIRMED';
     const wasPending = existingPurchaseStatus === 'PENDING';
@@ -2190,8 +2209,24 @@ export async function PUT(request) {
       // Preserve the purchase date and timestamp (or user-modified date)
       const ledgerCreatedAt = targetCreatedAt;
 
-      // ── Step 1: Read old purchase details so we can reverse their stock ──
-      const oldDetails = await tx.purchaseDetail.findMany({ where: { pur_id: id } });
+      // ── Step 1: Read old purchase details (with is_tempered / temper_amount) so we can reverse their exact stock bucket ──
+      const rawOldDetails = await tx.purchaseDetail.findMany({ where: { pur_id: id } });
+      let oldMetaMap = new Map();
+      try {
+        const oldMetaRows = await tx.$queryRawUnsafe(
+          'SELECT pur_detail_id, temper_amount, is_tempered FROM purchase_details WHERE pur_id = ?',
+          Number(id)
+        );
+        oldMetaMap = new Map((oldMetaRows || []).map((r) => [Number(r.pur_detail_id), r]));
+      } catch (_) { /* fallback */ }
+      const oldDetails = rawOldDetails.map((d) => {
+        const m = oldMetaMap.get(Number(d.pur_detail_id));
+        return {
+          ...d,
+          temper_amount: m?.temper_amount != null ? Number(m.temper_amount) : 0,
+          is_tempered: m?.is_tempered != null ? Number(m.is_tempered) : (Number(m?.temper_amount || 0) > 0 ? 1 : 0),
+        };
+      });
 
       const removedLedgerRows = await purgePurchaseLedgerRows(tx, id, { fast: true });
       removedLedgerRows.forEach((row) => affectedCusIds.add(row.cus_id));
@@ -2750,14 +2785,31 @@ export async function DELETE(request) {
     });
     deleteBillLedgerRows.forEach((entry) => affectedCusIds.add(entry.cus_id));
 
+    await ensurePurchaseDetailMetaColumns(prisma);
+    await ensureStoreStocksTemperedColumn(prisma);
+
+    let deleteMetaMap = new Map();
+    try {
+      const delMetaRows = await prisma.$queryRawUnsafe(
+        'SELECT pur_detail_id, temper_amount, is_tempered FROM purchase_details WHERE pur_id = ?',
+        Number(id)
+      );
+      deleteMetaMap = new Map((delMetaRows || []).map((r) => [Number(r.pur_detail_id), r]));
+    } catch (_) { /* fallback */ }
+
     beginPurchaseWrite();
     try {
     await prisma.$transaction(async (tx) => {
-      // 1. Reverse store stock
+      // 1. Reverse store stock (exact Simple vs Tempered bucket)
       const storeId = existingPurchase.store_id;
       for (const detail of existingPurchase.purchase_details) {
         if (storeId && detail.pro_id && detail.qnty) {
-          await updateStoreStock(storeId, detail.pro_id, detail.qnty, 'decrement', existingPurchase.updated_by, tx);
+          const m = deleteMetaMap.get(Number(detail.pur_detail_id));
+          const isTempered = resolvePurchaseDetailIsTempered({
+            temper_amount: m?.temper_amount ?? 0,
+            is_tempered: m?.is_tempered ?? 0,
+          }) === 1;
+          await updateStoreStock(storeId, detail.pro_id, detail.qnty, 'decrement', existingPurchase.updated_by, tx, isTempered);
         }
       }
 

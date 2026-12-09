@@ -104,13 +104,28 @@ export default function StockReport() {
 
   // ─── Filtering helpers ─────────────────────────────────────────────────────
 
-  const getStoreQty = (product, storeId) => {
+  const getStoreSimpleQty = (product, storeId) => {
     const ss = product.store_stocks?.find(s => s.store_id === parseInt(storeId, 10));
     return parseFloat(String(ss?.stock_quantity ?? 0)) || 0;
   };
 
-  const getTotalQty = (product) =>
+  const getStoreTemperedQty = (product, storeId) => {
+    const ss = product.store_stocks?.find(s => s.store_id === parseInt(storeId, 10));
+    return parseFloat(String(ss?.tempered_stock_quantity ?? 0)) || 0;
+  };
+
+  const getStoreQty = (product, storeId) => {
+    return getStoreSimpleQty(product, storeId) + getStoreTemperedQty(product, storeId);
+  };
+
+  const getTotalSimpleQty = (product) =>
     (product.store_stocks?.reduce((s, ss) => s + (parseFloat(String(ss.stock_quantity ?? 0)) || 0), 0)) || 0;
+
+  const getTotalTemperedQty = (product) =>
+    (product.store_stocks?.reduce((s, ss) => s + (parseFloat(String(ss.tempered_stock_quantity ?? 0)) || 0), 0)) || 0;
+
+  const getTotalQty = (product) =>
+    getTotalSimpleQty(product) + getTotalTemperedQty(product);
 
   const isLowStock = (product, storeId = null) => {
     const threshold = product.low_stock_quantity ?? 10;
@@ -149,11 +164,18 @@ export default function StockReport() {
 
     return storeList.map(store => {
       const storeProducts = products
-        .map(p => ({ ...p, _storeQty: getStoreQty(p, store.storeid) }))
+        .map(p => ({
+          ...p,
+          _storeSimpleQty: getStoreSimpleQty(p, store.storeid),
+          _storeTemperedQty: getStoreTemperedQty(p, store.storeid),
+          _storeQty: getStoreQty(p, store.storeid),
+        }))
         .filter(p => p._storeQty > 0);
+      const totalSimpleQty = storeProducts.reduce((s, p) => s + p._storeSimpleQty, 0);
+      const totalTemperedQty = storeProducts.reduce((s, p) => s + p._storeTemperedQty, 0);
       const totalQty = storeProducts.reduce((s, p) => s + p._storeQty, 0);
       const totalValue = storeProducts.reduce((s, p) => s + p._storeQty * parseFloat(p.pro_cost_price || 0), 0);
-      return { store, products: storeProducts, totalQty, totalValue };
+      return { store, products: storeProducts, totalSimpleQty, totalTemperedQty, totalQty, totalValue };
     }).filter(g => g.products.length > 0);
   };
 
@@ -231,6 +253,8 @@ export default function StockReport() {
         product: p,
         storeName: name,
         storeId: parseInt(String(selectedStore), 10),
+        simpleQty: getStoreSimpleQty(p, selectedStore),
+        temperedQty: getStoreTemperedQty(p, selectedStore),
         qty: getStoreQty(p, selectedStore),
       }));
     }
@@ -240,17 +264,21 @@ export default function StockReport() {
       for (const p of products) {
         const totalQ = getTotalQty(p);
         if (totalQ === 0) {
-          rows.push({ key: `r-${p.pro_id}-zero`, product: p, storeName: '—', storeId: null, qty: 0 });
+          rows.push({ key: `r-${p.pro_id}-zero`, product: p, storeName: '—', storeId: null, simpleQty: 0, temperedQty: 0, qty: 0 });
           continue;
         }
         for (const st of sorted) {
-          const q = getStoreQty(p, st.storeid);
+          const sq = getStoreSimpleQty(p, st.storeid);
+          const tq = getStoreTemperedQty(p, st.storeid);
+          const q = sq + tq;
           if (q > 0) {
             rows.push({
               key: `r-${p.pro_id}-s${st.storeid}`,
               product: p,
               storeName: st.store_name,
               storeId: st.storeid,
+              simpleQty: sq,
+              temperedQty: tq,
               qty: q,
             });
           }
@@ -265,23 +293,27 @@ export default function StockReport() {
       const totalQ = getTotalQty(p);
       if (list.length) {
         if (totalQ === 0) {
-          rows.push({ key: `r-${p.pro_id}-zero`, product: p, storeName: '—', storeId: null, qty: 0 });
+          rows.push({ key: `r-${p.pro_id}-zero`, product: p, storeName: '—', storeId: null, simpleQty: 0, temperedQty: 0, qty: 0 });
           continue;
         }
         for (const s of list) {
-          const q = parseFloat(String(s.stock_quantity ?? 0)) || 0;
+          const sq = parseFloat(String(s.stock_quantity ?? 0)) || 0;
+          const tq = parseFloat(String(s.tempered_stock_quantity ?? 0)) || 0;
+          const q = sq + tq;
           if (q > 0) {
             rows.push({
               key: `r-${p.pro_id}-ss${s.store_id}`,
               product: p,
               storeName: s.store?.store_name || `Store ${s.store_id}`,
               storeId: s.store_id,
+              simpleQty: sq,
+              temperedQty: tq,
               qty: q,
             });
           }
         }
       } else {
-        rows.push({ key: `r-${p.pro_id}-nos`, product: p, storeName: '—', storeId: null, qty: getTotalQty(p) });
+        rows.push({ key: `r-${p.pro_id}-nos`, product: p, storeName: '—', storeId: null, simpleQty: getTotalSimpleQty(p), temperedQty: getTotalTemperedQty(p), qty: getTotalQty(p) });
       }
     }
     return rows;
@@ -311,6 +343,8 @@ export default function StockReport() {
         product: p,
         storeName: store.store_name,
         storeId: store.storeid,
+        simpleQty: p._storeSimpleQty ?? 0,
+        temperedQty: p._storeTemperedQty ?? 0,
         qty: p._storeQty,
       }))
     );
@@ -748,6 +782,8 @@ export default function StockReport() {
   const renderAllStock = () => {
     const products = getAllStockData();
     const rawRows = sortCombinedAllStockRows(getCombinedAllStockRows(products));
+    const grandTotalSimple = rawRows.reduce((s, r) => s + (r.simpleQty ?? 0), 0);
+    const grandTotalTempered = rawRows.reduce((s, r) => s + (r.temperedQty ?? 0), 0);
     const grandTotalQty = rawRows.reduce((s, r) => s + r.qty, 0);
     const grandTotalValue = rawRows.reduce((s, r) => s + r.qty * parseFloat(r.product.pro_cost_price || 0), 0);
     const filterLabel = selectedStore
@@ -757,11 +793,11 @@ export default function StockReport() {
     return (
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 text-xs text-slate-600 print:hidden">
-          <strong>Combined by store</strong> — one row per item and location. <strong>Qty</strong> is for that store only
+          <strong>Combined by store</strong> — one row per item and location showing <strong>Simple Stock</strong>, <strong>Tempered Stock</strong>, and <strong>Total Stock</strong>
           {filterLabel ? <span> (filter: <strong>{filterLabel}</strong>)</span> : null}.
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[880px]">
+          <table className="w-full text-sm min-w-[980px]">
             <thead>
               <tr className="bg-slate-800 text-white">
                 <th className="px-2 py-2.5 text-left text-xs font-bold uppercase border-r border-slate-600 w-9">S#</th>
@@ -769,7 +805,9 @@ export default function StockReport() {
                 <th className="px-2 py-2.5 text-left text-xs font-bold uppercase border-r border-slate-600 min-w-[120px]">Item</th>
                 <th className="px-2 py-2.5 text-center text-xs font-bold uppercase border-r border-slate-600 w-12">Unit</th>
                 <th className="px-2 py-2.5 text-left text-xs font-bold uppercase border-r border-slate-600 min-w-[100px]">Store</th>
-                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Qty</th>
+                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Simple</th>
+                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24 text-sky-300">Tempered</th>
+                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Total</th>
                 <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Base Rate</th>
                 <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Sale Rate</th>
                 <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Cost</th>
@@ -779,9 +817,11 @@ export default function StockReport() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {rawRows.length === 0 ? (
-                <tr><td colSpan={11} className="py-10 text-center text-slate-400">No products found</td></tr>
+                <tr><td colSpan={13} className="py-10 text-center text-slate-400">No products found</td></tr>
               ) : rawRows.map((row, i) => {
                 const p = row.product;
+                const sq = row.simpleQty ?? 0;
+                const tq = row.temperedQty ?? 0;
                 const q = row.qty;
                 return (
                   <tr key={row.key} className={`${rowBg(p, row.storeId, i)} hover:brightness-95 transition-all`}>
@@ -791,6 +831,12 @@ export default function StockReport() {
                     <td className="px-2 py-2 text-center text-slate-600 border-r border-slate-100 text-xs">{p.pro_unit || '—'}</td>
                     <td className="px-2 py-2 text-slate-700 border-r border-slate-100 text-xs font-medium max-w-[140px] truncate" title={row.storeName || ''}>
                       {row.storeName}
+                    </td>
+                    <td className="px-2 py-2 text-right font-semibold text-slate-700 border-r border-slate-100 tabular-nums text-xs">
+                      {formatQty(sq)}
+                    </td>
+                    <td className={`px-2 py-2 text-right font-bold border-r border-slate-100 tabular-nums text-xs ${tq > 0 ? 'text-sky-700' : 'text-slate-400'}`}>
+                      {formatQty(tq)}
                     </td>
                     <td className={`px-2 py-2 text-right font-bold border-r border-slate-100 tabular-nums text-xs ${q <= 0 ? 'text-red-600' : q <= (p.low_stock_quantity ?? 10) ? 'text-amber-600' : 'text-slate-900'}`}>
                       {formatQty(q)}
@@ -808,6 +854,8 @@ export default function StockReport() {
               <tfoot>
                 <tr className="bg-slate-800 text-white font-bold text-xs">
                   <td colSpan={5} className="px-2 py-2.5 text-right uppercase border-r border-slate-600">Grand total (lines above)</td>
+                  <td className="px-2 py-2.5 text-right tabular-nums border-r border-slate-600">{formatQty(grandTotalSimple)}</td>
+                  <td className="px-2 py-2.5 text-right tabular-nums border-r border-slate-600 text-sky-300">{formatQty(grandTotalTempered)}</td>
                   <td className="px-2 py-2.5 text-right tabular-nums border-r border-slate-600">{formatQty(grandTotalQty)}</td>
                   <td className="px-2 py-2.5 border-r border-slate-600" />
                   <td className="px-2 py-2.5 border-r border-slate-600" />
@@ -828,6 +876,8 @@ export default function StockReport() {
   const renderStoreWise = () => {
     const rawRows = sortStoreWiseRows(getStoreWiseCombinedRows());
     if (rawRows.length === 0) return <div className="py-16 text-center text-slate-400">No store stock data found</div>;
+    const lineSimpleQty = rawRows.reduce((s, r) => s + (r.simpleQty ?? 0), 0);
+    const lineTemperedQty = rawRows.reduce((s, r) => s + (r.temperedQty ?? 0), 0);
     const lineQty = rawRows.reduce((s, r) => s + r.qty, 0);
     const lineValue = rawRows.reduce((s, r) => s + r.qty * parseFloat(r.product.pro_cost_price || 0), 0);
 
@@ -838,14 +888,16 @@ export default function StockReport() {
             <Store className="w-4 h-4" />
             Store-wise stock (single table)
           </div>
-          <div className="flex gap-4 text-indigo-100">
+          <div className="flex gap-4 text-indigo-100 flex-wrap">
             <span><strong className="text-white">{rawRows.length}</strong> line{rawRows.length !== 1 ? 's' : ''}</span>
+            <span>Simple: <strong className="text-white">{formatQty(lineSimpleQty)}</strong></span>
+            <span>Tempered: <strong className="text-sky-200">{formatQty(lineTemperedQty)}</strong></span>
             <span>Total Qty: <strong className="text-white">{formatQty(lineQty)}</strong></span>
             <span>Value: <strong className="text-white">Rs. {formatCurrency(lineValue)}</strong></span>
           </div>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[880px]">
+          <table className="w-full text-sm min-w-[980px]">
             <thead>
               <tr className="bg-slate-100 text-slate-700">
                 <th className="px-3 py-2 text-left text-xs font-bold uppercase border-r border-slate-200 w-10">S#</th>
@@ -853,7 +905,9 @@ export default function StockReport() {
                 <th className="px-3 py-2 text-left text-xs font-bold uppercase border-r border-slate-200 min-w-[120px]">Item Name</th>
                 <th className="px-3 py-2 text-center text-xs font-bold uppercase border-r border-slate-200 w-14">Unit</th>
                 <th className="px-3 py-2 text-left text-xs font-bold uppercase border-r border-slate-200 min-w-[100px]">Store</th>
-                <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-24">Qty</th>
+                <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-24">Simple</th>
+                <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-24 text-sky-700">Tempered</th>
+                <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-24">Total</th>
                 <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-28">Base Rate</th>
                 <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-28">Sale Rate</th>
                 <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-28">Cost Rate</th>
@@ -864,6 +918,8 @@ export default function StockReport() {
             <tbody className="divide-y divide-slate-100">
               {rawRows.map((row, i) => {
                 const p = row.product;
+                const sq = row.simpleQty ?? 0;
+                const tq = row.temperedQty ?? 0;
                 return (
                   <tr key={row.key} className={`${rowBg(p, row.storeId, i)} hover:brightness-95`}>
                     <td className="px-3 py-2 text-slate-400 border-r border-slate-100 text-xs">{i + 1}</td>
@@ -873,6 +929,8 @@ export default function StockReport() {
                     <td className="px-3 py-2 text-indigo-900 border-r border-slate-100 text-xs font-medium max-w-[160px] truncate" title={row.storeName || ''}>
                       {row.storeName}
                     </td>
+                    <td className="px-3 py-2 text-right font-semibold text-slate-700 border-r border-slate-100 tabular-nums">{formatQty(sq)}</td>
+                    <td className={`px-3 py-2 text-right font-bold border-r border-slate-100 tabular-nums ${tq > 0 ? 'text-sky-700' : 'text-slate-400'}`}>{formatQty(tq)}</td>
                     <td className={`px-3 py-2 text-right font-bold border-r border-slate-100 tabular-nums ${p._storeQty <= (p.low_stock_quantity ?? 10) ? 'text-amber-600' : 'text-slate-900'}`}>{formatQty(p._storeQty)}</td>
                     <td className="px-3 py-2 text-right text-slate-700 border-r border-slate-100 tabular-nums">{formatCurrency(p.pro_baser_price)}</td>
                     <td className="px-3 py-2 text-right text-slate-700 border-r border-slate-100 tabular-nums">{formatCurrency(p.pro_sale_price)}</td>
@@ -886,6 +944,8 @@ export default function StockReport() {
             <tfoot>
               <tr className="bg-indigo-50 font-semibold text-indigo-900">
                 <td colSpan={5} className="px-3 py-2 text-right text-xs uppercase border-r border-slate-200">Grand total</td>
+                <td className="px-3 py-2 text-right tabular-nums border-r border-slate-200">{formatQty(lineSimpleQty)}</td>
+                <td className="px-3 py-2 text-right tabular-nums border-r border-slate-200 text-sky-700">{formatQty(lineTemperedQty)}</td>
                 <td className="px-3 py-2 text-right tabular-nums border-r border-slate-200">{formatQty(lineQty)}</td>
                 <td className="px-3 py-2 border-r border-slate-200" />
                 <td className="px-3 py-2 border-r border-slate-200" />

@@ -4,7 +4,7 @@ import { getNextId } from '@/lib/id-helper';
 
 export const dynamic = 'force-dynamic';
 import { Prisma } from '@prisma/client';
-import { updateStoreStock, bulkUpdateStoreStock, getStoreStock, checkStockAvailability } from '@/lib/storeStock';
+import { updateStoreStock, bulkUpdateStoreStock, getStoreStock, checkStockAvailability, ensureStoreStocksTemperedColumn } from '@/lib/storeStock';
 import { calculateClosingBalance, createLedgerEntry, ACCOUNT_NATURE } from '@/lib/ledger-helper';
 import { initBranchScope, resolveUpdatedByUserId } from '@/lib/branch-server';
 import { rejectIfDayClosed } from '@/lib/day-end-guard';
@@ -15,6 +15,86 @@ import { withCache, invalidateCache } from '@/lib/server-cache';
 const SPECIAL_ACCOUNTS_CACHE_TTL_MS = 10 * 60_000;
 const saleLog = () => { };
 let specialAccountsCache = { data: null, expiresAt: 0 };
+
+let saleDetailTemperedChecked = false;
+async function ensureSaleDetailTemperedColumn(client = prisma) {
+  if (saleDetailTemperedChecked) return true;
+  try {
+    const cols = await client.$queryRawUnsafe('SHOW COLUMNS FROM sale_details');
+    const existing = new Set((cols || []).map((c) => String(c.Field || '').toLowerCase()));
+    if (!existing.has('is_tempered')) {
+      try {
+        await client.$executeRawUnsafe(
+          'ALTER TABLE sale_details ADD COLUMN is_tempered TINYINT(1) NOT NULL DEFAULT 0'
+        );
+      } catch (_) {
+        // Ignore if concurrently added
+      }
+    }
+    saleDetailTemperedChecked = true;
+    return true;
+  } catch (err) {
+    console.warn('Could not ensure sale_details.is_tempered column:', err?.message);
+    return false;
+  }
+}
+
+async function saveSaleDetailTempered(tx, saleId, saleDetails) {
+  if (!saleId || !Array.isArray(saleDetails) || saleDetails.length === 0) return;
+  try {
+    const rows = await tx.saleDetail.findMany({
+      where: { sale_id: Number(saleId) },
+      orderBy: { sale_detail_id: 'asc' },
+      select: { sale_detail_id: true },
+    });
+    for (let i = 0; i < Math.min(rows.length, saleDetails.length); i++) {
+      const d = saleDetails[i];
+      const isTempered = d?.is_tempered === true || Number(d?.is_tempered) === 1 ? 1 : 0;
+      if (isTempered === 1) {
+        await tx.$executeRawUnsafe(
+          'UPDATE sale_details SET is_tempered = 1 WHERE sale_detail_id = ?',
+          rows[i].sale_detail_id
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('Could not persist sale_details.is_tempered:', err?.message);
+  }
+}
+
+async function attachSaleDetailTempered(client, saleOrList) {
+  if (!saleOrList) return saleOrList;
+  const isArray = Array.isArray(saleOrList);
+  const list = isArray ? saleOrList : [saleOrList];
+  const saleIds = list
+    .filter((s) => Array.isArray(s?.sale_details) && s.sale_details.length > 0)
+    .map((s) => Number(s.sale_id))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  if (saleIds.length === 0) return saleOrList;
+
+  try {
+    const ready = await ensureSaleDetailTemperedColumn(client);
+    if (!ready) return saleOrList;
+    const rows = await (client || prisma).$queryRawUnsafe(
+      `SELECT sale_detail_id, is_tempered FROM sale_details WHERE sale_id IN (${saleIds.join(',')})`
+    );
+    const map = new Map((rows || []).map((r) => [Number(r.sale_detail_id), Number(r.is_tempered) === 1 ? 1 : 0]));
+    const updated = list.map((s) => {
+      if (!Array.isArray(s?.sale_details)) return s;
+      return {
+        ...s,
+        sale_details: s.sale_details.map((d) => ({
+          ...d,
+          is_tempered: map.get(Number(d.sale_detail_id)) ?? (d.is_tempered ? 1 : 0),
+        })),
+      };
+    });
+    return isArray ? updated : updated[0];
+  } catch (err) {
+    console.warn('Could not attach sale_details.is_tempered:', err?.message);
+    return saleOrList;
+  }
+}
 
 /** Set customer balances from freshly computed ledger closing amounts (POST fast path). */
 async function syncAccountBalancesFromEntries(tx, ledgerEntries) {
@@ -788,7 +868,8 @@ export async function GET(request) {
           previous_balance: previousCustomerBalance
         };
 
-        return NextResponse.json(saleWithBillNumber);
+        const saleWithTempered = await attachSaleDetailTempered(prisma, saleWithBillNumber);
+        return NextResponse.json(saleWithTempered);
       } catch (prismaError) {
         console.error('❌ Prisma error:', prismaError.code, prismaError.message);
 
@@ -1162,7 +1243,8 @@ export async function GET(request) {
         }));
 
         saleLog('✅ Sales fetched via Prisma:', sales.length);
-        return NextResponse.json(salesWithBillNumber);
+        const salesWithTempered = await attachSaleDetailTempered(prisma, salesWithBillNumber);
+        return NextResponse.json(salesWithTempered);
       } catch (prismaError) {
         console.error('❌ Prisma error:', prismaError.code, prismaError.message);
         // If datetime parsing error or store_id column doesn't exist, use raw SQL
@@ -1580,6 +1662,10 @@ export async function POST(request) {
     saleLog(`   bill_type: ${bill_type}`);
     saleLog(`   Customer ID: ${cus_id}`);
 
+    // Ensure is_tempered and tempered_stock_quantity columns exist BEFORE transaction (MySQL DDL must run outside tx)
+    await ensureSaleDetailTemperedColumn(prisma);
+    await ensureStoreStocksTemperedColumn(prisma);
+
     // Use transaction to ensure data consistency
     const result = await prisma.$transaction(async (tx) => {
       // Pre-fetch all involved account IDs in 1 batch query for instant performance
@@ -1785,6 +1871,7 @@ export async function POST(request) {
             throw storeIdError;
           }
         }
+        await saveSaleDetailTempered(tx, sale.sale_id, sale_details);
       }
 
       // Create split payments if provided
@@ -2728,6 +2815,19 @@ export async function PUT(request) {
     let existingSale = null;
     let targetCreatedAt = new Date();
 
+    // Ensure is_tempered and tempered_stock_quantity columns exist BEFORE transaction
+    await ensureSaleDetailTemperedColumn(prisma);
+    await ensureStoreStocksTemperedColumn(prisma);
+
+    let oldSaleDetailTemperedMap = new Map();
+    try {
+      const oldTempRows = await prisma.$queryRawUnsafe(
+        'SELECT sale_detail_id, is_tempered FROM sale_details WHERE sale_id = ?',
+        Number(id)
+      );
+      oldSaleDetailTemperedMap = new Map((oldTempRows || []).map((r) => [Number(r.sale_detail_id), Number(r.is_tempered) === 1]));
+    } catch (_) { /* fallback */ }
+
     const result = await prisma.$transaction(async (tx) => {
       // ═══════════════════════════════════════════
       // 1. FETCH EXISTING DATA
@@ -2893,7 +2993,8 @@ export async function PUT(request) {
 
       if (existingSale.store_id && wasStockDeducted) {
         const stockRestorePromises = existingSale.sale_details.map(async detail => {
-          await updateStoreStock(existingSale.store_id, detail.pro_id, detail.qnty, 'increment', updated_by);
+          const wasTempered = oldSaleDetailTemperedMap.get(Number(detail.sale_detail_id)) === true;
+          await updateStoreStock(existingSale.store_id, detail.pro_id, detail.qnty, 'increment', updated_by, tx, wasTempered);
         });
         await Promise.all(stockRestorePromises);
       }
@@ -2949,6 +3050,7 @@ export async function PUT(request) {
         })
       );
       await Promise.all(saleDetailPromises);
+      await saveSaleDetailTempered(tx, sale.sale_id, sale_details);
 
       // 3e. Delete and recreate split payments
       await tx.splitPayment.deleteMany({ where: { sale_id: id } });
@@ -2975,7 +3077,8 @@ export async function PUT(request) {
 
       if (!isNewBillQuotationOrOrder && finalStoreId) {
         const storeStockUpdatePromises = sale_details.map(async detail => {
-          await updateStoreStock(finalStoreId, detail.pro_id, parseFloat(detail.qnty || 0), 'decrement', validatedUpdatedBy);
+          const isTempered = detail.is_tempered === true || Number(detail.is_tempered) === 1;
+          await updateStoreStock(finalStoreId, detail.pro_id, parseFloat(detail.qnty || 0), 'decrement', validatedUpdatedBy, tx, isTempered);
         });
         await Promise.all(storeStockUpdatePromises);
       }
@@ -3719,6 +3822,19 @@ export async function DELETE(request) {
     const affectedCusIds = new Set();
     let existingSale = null;
 
+    // Ensure columns exist BEFORE transaction
+    await ensureSaleDetailTemperedColumn(prisma);
+    await ensureStoreStocksTemperedColumn(prisma);
+
+    let deleteSaleDetailTemperedMap = new Map();
+    try {
+      const delTempRows = await prisma.$queryRawUnsafe(
+        'SELECT sale_detail_id, is_tempered FROM sale_details WHERE sale_id = ?',
+        Number(id)
+      );
+      deleteSaleDetailTemperedMap = new Map((delTempRows || []).map((r) => [Number(r.sale_detail_id), Number(r.is_tempered) === 1]));
+    } catch (_) { /* fallback */ }
+
     // Use transaction to ensure data consistency
     await prisma.$transaction(async (tx) => {
       // Get existing sale with details
@@ -3742,7 +3858,8 @@ export async function DELETE(request) {
 
       if (existingSale.store_id && shouldRestoreStock) {
         const stockRestorePromises = existingSale.sale_details.map(async detail => {
-          await updateStoreStock(existingSale.store_id, detail.pro_id, detail.qnty, 'increment', null);
+          const wasTempered = deleteSaleDetailTemperedMap.get(Number(detail.sale_detail_id)) === true;
+          await updateStoreStock(existingSale.store_id, detail.pro_id, detail.qnty, 'increment', null, tx, wasTempered);
         });
         await Promise.all(stockRestorePromises);
       }

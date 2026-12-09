@@ -73,6 +73,7 @@ export default function StoreStockPage() {
   const [updatingStock, setUpdatingStock] = useState(false);
   const [editingStockItem, setEditingStockItem] = useState(null);
   const [editStockQuantity, setEditStockQuantity] = useState('');
+  const [editStockBucket, setEditStockBucket] = useState('simple'); // 'simple' | 'tempered'
   const [transferData, setTransferData] = useState({
     fromStore: '',
     toStore: '',
@@ -239,6 +240,7 @@ export default function StoreStockPage() {
   const openEditStockDialog = (stockItem) => {
     setEditingStockItem(stockItem);
     setEditStockQuantity('0');
+    setEditStockBucket('simple');
     setEditStockDialog(true);
   };
 
@@ -267,7 +269,10 @@ export default function StoreStockPage() {
       return;
     }
 
-    const currentQty = parseFloat(editingStockItem?.stock_quantity || 0);
+    const isTemperedBucket = editStockBucket === 'tempered';
+    const currentQty = parseFloat(
+      isTemperedBucket ? (editingStockItem?.tempered_stock_quantity || 0) : (editingStockItem?.stock_quantity || 0)
+    );
     if (currentQty + adjQty < 0) {
       showSnackbar('Post-adjustment stock quantity cannot be negative', 'error');
       return;
@@ -288,6 +293,7 @@ export default function StoreStockPage() {
           product_id: editingStockItem.pro_id || editingStockItem.product?.pro_id,
           quantity: adjQty,
           operation: 'adjust',
+          is_tempered: isTemperedBucket,
           updated_by: getCurrentUserId()
         }),
       });
@@ -348,8 +354,10 @@ export default function StoreStockPage() {
       const matchesStore = filterStore === '' || 
         (item.store?.storeid?.toString() === filterStore);
 
-      // Stock status filter
-      const stockQty = parseFloat(item.stock_quantity) || 0;
+      // Stock status filter (based on Total Stock = Simple + Tempered)
+      const simpleQty = parseFloat(item.stock_quantity) || 0;
+      const temperedQty = parseFloat(item.tempered_stock_quantity) || 0;
+      const stockQty = simpleQty + temperedQty;
       const minStock = parseFloat(item.min_stock) || 0;
       const status = getStockStatus(stockQty, minStock);
       
@@ -429,7 +437,9 @@ export default function StoreStockPage() {
     const fmtNum = (v) => (parseFloat(v) || 0).toLocaleString('en-PK', { maximumFractionDigits: 2 });
 
     const body = filteredStoreStock.map((item, i) => {
-      const qty = parseFloat(item.stock_quantity) || 0;
+      const simple = parseFloat(item.stock_quantity) || 0;
+      const tempered = parseFloat(item.tempered_stock_quantity) || 0;
+      const qty = simple + tempered;
       const min = parseFloat(item.min_stock) || 0;
       const status = qty <= 0 ? 'Out of Stock' : qty <= min ? 'Low Stock' : 'In Stock';
       return [
@@ -437,20 +447,26 @@ export default function StoreStockPage() {
         item.store?.store_name || '-',
         item.product?.pro_title || '-',
         item.product?.pro_unit || '-',
+        fmtNum(simple),
+        fmtNum(tempered),
         fmtNum(qty),
         fmtNum(min),
         status,
       ];
     });
 
-    const totalQty = filteredStoreStock.reduce((s, it) => s + (parseFloat(it.stock_quantity) || 0), 0);
+    const totalSimple = filteredStoreStock.reduce((s, it) => s + (parseFloat(it.stock_quantity) || 0), 0);
+    const totalTempered = filteredStoreStock.reduce((s, it) => s + (parseFloat(it.tempered_stock_quantity) || 0), 0);
+    const totalQty = totalSimple + totalTempered;
 
     autoTable(doc, {
       startY,
-      head: [['S#', 'Store', 'Product', 'Unit', 'Current Stock', 'Min Stock', 'Status']],
-      body: body.length ? body : [[{ content: 'No stock records match the filters.', colSpan: 7, styles: { halign: 'center' } }]],
+      head: [['S#', 'Store', 'Product', 'Unit', 'Simple Stock', 'Tempered Stock', 'Total Stock', 'Min Stock', 'Status']],
+      body: body.length ? body : [[{ content: 'No stock records match the filters.', colSpan: 9, styles: { halign: 'center' } }]],
       foot: body.length ? [[
         { content: 'Total', colSpan: 4, styles: { halign: 'right', fontStyle: 'bold' } },
+        { content: fmtNum(totalSimple), styles: { halign: 'right', fontStyle: 'bold' } },
+        { content: fmtNum(totalTempered), styles: { halign: 'right', fontStyle: 'bold' } },
         { content: fmtNum(totalQty), styles: { halign: 'right', fontStyle: 'bold' } },
         '',
         '',
@@ -463,9 +479,11 @@ export default function StoreStockPage() {
       columnStyles: {
         0: { halign: 'center', cellWidth: 28 },
         3: { halign: 'center', cellWidth: 45 },
-        4: { halign: 'right', cellWidth: 75 },
-        5: { halign: 'right', cellWidth: 70 },
-        6: { halign: 'center', cellWidth: 70 },
+        4: { halign: 'right', cellWidth: 68 },
+        5: { halign: 'right', cellWidth: 72 },
+        6: { halign: 'right', cellWidth: 68 },
+        7: { halign: 'right', cellWidth: 60 },
+        8: { halign: 'center', cellWidth: 68 },
       },
     });
 
@@ -939,7 +957,9 @@ export default function StoreStockPage() {
                       <TableRow>
                         <TableCell sx={{ fontWeight: 'bold' }}>Store</TableCell>
                         <TableCell sx={{ fontWeight: 'bold' }}>Product</TableCell>
-                        <TableCell sx={{ fontWeight: 'bold' }}>Current Stock</TableCell>
+                        <TableCell sx={{ fontWeight: 'bold' }} align="right">Simple Stock</TableCell>
+                        <TableCell sx={{ fontWeight: 'bold', color: '#0369a1' }} align="right">Tempered Stock</TableCell>
+                        <TableCell sx={{ fontWeight: 'bold' }} align="right">Total Stock</TableCell>
                         <TableCell sx={{ fontWeight: 'bold' }}>Status</TableCell>
                         <TableCell sx={{ fontWeight: 'bold' }}>Unit</TableCell>
                         <TableCell sx={{ fontWeight: 'bold' }} className="no-print">Actions</TableCell>
@@ -948,13 +968,16 @@ export default function StoreStockPage() {
                     <TableBody>
                       {filteredStoreStock.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
+                          <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
                             {storeStock.length === 0 ? 'No stock found' : 'No products match your filters'}
                           </TableCell>
                         </TableRow>
                       ) : (
                         filteredStoreStock.map((item) => {
-                        const status = getStockStatus(item.stock_quantity, item.min_stock);
+                        const simpleQty = Number(parseFloat(item.stock_quantity || 0).toFixed(2));
+                        const temperedQty = Number(parseFloat(item.tempered_stock_quantity || 0).toFixed(2));
+                        const totalQty = Number((simpleQty + temperedQty).toFixed(2));
+                        const status = getStockStatus(totalQty, item.min_stock);
                         return (
                             <TableRow key={`${item.store_stock_id}-${item.store?.storeid || 'all'}`} hover>
                               <TableCell>
@@ -972,9 +995,19 @@ export default function StoreStockPage() {
                                 </Typography>
                               )}
                             </TableCell>
-                            <TableCell>
+                            <TableCell align="right">
+                              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                {simpleQty}
+                              </Typography>
+                            </TableCell>
+                            <TableCell align="right">
+                              <Typography variant="body2" sx={{ fontWeight: 700, color: temperedQty > 0 ? '#0369a1' : '#94a3b8' }}>
+                                {temperedQty}
+                              </Typography>
+                            </TableCell>
+                            <TableCell align="right">
                               <Typography variant="body2" sx={{ fontWeight: 'bold' }}>
-                                {item.stock_quantity}
+                                {totalQty}
                               </Typography>
                             </TableCell>
                             <TableCell>
@@ -1097,9 +1130,24 @@ export default function StoreStockPage() {
                 fullWidth
                 disabled
               />
+              <FormControl fullWidth size="small">
+                <InputLabel>Stock Type</InputLabel>
+                <Select
+                  value={editStockBucket}
+                  onChange={(e) => setEditStockBucket(e.target.value)}
+                  label="Stock Type"
+                >
+                  <MenuItem value="simple">Simple / Non-Tempered Stock</MenuItem>
+                  <MenuItem value="tempered">Tempered Stock</MenuItem>
+                </Select>
+              </FormControl>
               <TextField
-                label="Existing Stock"
-                value={parseFloat(editingStockItem?.stock_quantity || 0)}
+                label={editStockBucket === 'tempered' ? 'Existing Tempered Stock' : 'Existing Simple Stock'}
+                value={parseFloat(
+                  editStockBucket === 'tempered'
+                    ? (editingStockItem?.tempered_stock_quantity || 0)
+                    : (editingStockItem?.stock_quantity || 0)
+                )}
                 fullWidth
                 disabled
               />
@@ -1113,7 +1161,13 @@ export default function StoreStockPage() {
               />
               <TextField
                 label="Post Quantity to Update"
-                value={parseFloat(editingStockItem?.stock_quantity || 0) + (parseFloat(editStockQuantity) || 0)}
+                value={
+                  parseFloat(
+                    editStockBucket === 'tempered'
+                      ? (editingStockItem?.tempered_stock_quantity || 0)
+                      : (editingStockItem?.stock_quantity || 0)
+                  ) + (parseFloat(editStockQuantity) || 0)
+                }
                 fullWidth
                 disabled
               />
