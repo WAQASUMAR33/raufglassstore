@@ -211,7 +211,10 @@ export async function generateWhatsAppQrCode(url) {
 }
 
 /**
- * Build HTML for one 2" x 2" sticker
+ * Build HTML for one 50mm x 50mm (2" x 2") thermal sticker.
+ * Uses a plain block outer wrapper (.glass-sticker-page) for reliable Chromium page breaks
+ * and an inner flex card strictly smaller than 50mm x 50mm so multi-label batches never
+ * overflow horizontally (clipping right logo/Pcs) or vertically (bleeding next QR).
  */
 export function buildGlassStickerHtml({
   bill,
@@ -235,160 +238,165 @@ export function buildGlassStickerHtml({
     : '/zain-logo.png';
 
   return `
-    <div class="glass-sticker-page" style="
-      width: 2in;
-      height: 2in;
-      max-width: 2in;
-      max-height: 2in;
-      box-sizing: border-box;
-      padding: 1.8mm 2mm;
-      margin: 0;
-      background: #ffffff;
-      color: #000000;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      border: 1px solid #000000;
-      border-radius: 3px;
-      page-break-after: always;
-      break-after: page;
-      overflow: hidden;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    ">
-      <!-- Line 1: Top Header (Larger Crisp QR Left, Urdu Brand Center, Logo Right) -->
-      <div style="
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        border-bottom: 1.5px solid #000000;
-        padding-bottom: 2px;
-        gap: 3px;
-      ">
-        <!-- Left: WhatsApp QR Code (clean wa.me/923022133218, enlarged for easy camera scan) -->
-        <div style="display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
-          ${qrCodeDataUrl ? `<img src="${qrCodeDataUrl}" alt="QR" style="width: 44px; height: 44px; display: block; image-rendering: pixelated; image-rendering: crisp-edges;" />` : '<div style="width: 44px; height: 44px;"></div>'}
-        </div>
-
-        <!-- Center: Company Name in Urdu -->
-        <div style="
-          font-family: 'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Urdu Typesetting', serif;
-          font-size: 11.5px;
-          font-weight: 900;
-          direction: rtl;
-          text-align: center;
-          color: #000000;
-          line-height: 1.2;
-          letter-spacing: -0.2px;
-          flex: 1;
-          min-width: 0;
-        ">
-          ${escapeHtml(companyNameUr)}
-        </div>
-
-        <!-- Right: Zain Traders Brand Logo -->
-        <img
-          src="${logoSrc}"
-          alt="Zain Traders"
-          style="
-            width: 24px;
-            height: 24px;
-            object-fit: contain;
-            flex-shrink: 0;
-            display: inline-block;
-          "
-        />
-      </div>
-
-      <!-- Line 2: Serial Number, Product Name, and Ad-Ons (without prices) -->
-      <div style="display: flex; flex-direction: column; min-width: 0; padding-top: 1px;">
-        <span style="
-          color: #000000;
-          font-weight: 900;
-          font-size: 12.5px;
-          line-height: 1.1;
-        ">
-          #${srNo}
-        </span>
-        <span style="
-          font-weight: 800;
-          font-size: 11.5px;
-          color: #000000;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          line-height: 1.15;
-          letter-spacing: -0.2px;
-          margin-top: 1px;
-        ">
-          ${escapeHtml(itemName)}
-        </span>
-        ${addonsText ? `
-        <span style="
-          font-weight: 700;
-          font-size: 9px;
-          color: #1e293b;
-          line-height: 1.15;
-          margin-top: 1px;
-          display: -webkit-box;
-          -webkit-line-clamp: 2;
-          -webkit-box-orient: vertical;
-          overflow: hidden;
-        ">
-          ${escapeHtml(addonsText)}
-        </span>
-        ` : ''}
-      </div>
-
-      <!-- Line 3: Entered Size (Width x Height) & Number of Pcs -->
-      <div style="
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        background: #f8fafc;
-        padding: 2px 5px;
-        border-radius: 3px;
-        border: 1px solid #cbd5e1;
-      ">
-        <div style="display: flex; align-items: baseline; gap: 3px;">
-          <span style="font-size: 8.5px; font-weight: 800; color: #475569; text-transform: uppercase;">Size:</span>
-          <span style="font-size: 12px; font-weight: 900; color: #000000; letter-spacing: -0.2px;">${escapeHtml(actualSize)}</span>
-        </div>
-        <div style="display: flex; align-items: baseline; gap: 3px;">
-          <span style="font-size: 12px; font-weight: 900; color: #000000;">${escapeHtml(pcsText)}</span>
-        </div>
-      </div>
-
-      <!-- Line 4: Customer Name & Inv # (Customer phone and bottom QR removed) -->
-      <div style="
+    <div class="glass-sticker-page">
+      <div class="glass-sticker-card" style="
+        width: 45mm;
+        height: 45.5mm;
+        max-width: 45mm;
+        max-height: 45.5mm;
+        box-sizing: border-box;
+        padding: 1.2mm 1.4mm;
+        margin: 0;
+        background: #ffffff;
+        color: #000000;
         display: flex;
         flex-direction: column;
-        justify-content: center;
-        border-top: 1.5px solid #000000;
-        padding-top: 2px;
-        text-align: left;
-        min-width: 0;
+        justify-content: space-between;
+        overflow: hidden;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
       ">
+        <!-- Line 1: Top Header (Crisp QR Left, Urdu Brand Center, Logo Right) -->
         <div style="
-          font-size: 11px;
-          font-weight: 700;
-          color: #000000;
-          white-space: nowrap;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          border-bottom: 1.5px solid #000000;
+          padding-bottom: 2px;
+          gap: 3px;
+          width: 100%;
           overflow: hidden;
-          text-overflow: ellipsis;
-          line-height: 1.25;
         ">
-          ${escapeHtml(customerName)}
+          <!-- Left: WhatsApp QR Code (clean wa.me/923022133218) -->
+          <div style="display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+            ${qrCodeDataUrl ? `<img src="${qrCodeDataUrl}" alt="QR" style="width: 38px; height: 38px; display: block; image-rendering: pixelated; image-rendering: crisp-edges;" />` : '<div style="width: 38px; height: 38px;"></div>'}
+          </div>
+
+          <!-- Center: Company Name in Urdu -->
+          <div style="
+            font-family: 'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Urdu Typesetting', serif;
+            font-size: 10px;
+            font-weight: 900;
+            direction: rtl;
+            text-align: center;
+            color: #000000;
+            line-height: 1.2;
+            letter-spacing: -0.2px;
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+          ">
+            ${escapeHtml(companyNameUr)}
+          </div>
+
+          <!-- Right: Zain Traders Brand Logo -->
+          <img
+            src="${logoSrc}"
+            alt="Zain Traders"
+            style="
+              width: 22px;
+              height: 22px;
+              object-fit: contain;
+              flex-shrink: 0;
+              display: block;
+            "
+          />
         </div>
+
+        <!-- Line 2: Serial Number, Product Name, and Ad-Ons (without prices) -->
+        <div style="display: flex; flex-direction: column; min-width: 0; padding-top: 1px; overflow: hidden;">
+          <span style="
+            color: #000000;
+            font-weight: 900;
+            font-size: 11.5px;
+            line-height: 1.1;
+          ">
+            #${srNo}
+          </span>
+          <span style="
+            font-weight: 800;
+            font-size: 11px;
+            color: #000000;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            line-height: 1.15;
+            letter-spacing: -0.2px;
+            margin-top: 1px;
+          ">
+            ${escapeHtml(itemName)}
+          </span>
+          ${addonsText ? `
+          <span style="
+            font-weight: 700;
+            font-size: 8.5px;
+            color: #1e293b;
+            line-height: 1.15;
+            margin-top: 1px;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+          ">
+            ${escapeHtml(addonsText)}
+          </span>
+          ` : ''}
+        </div>
+
+        <!-- Line 3: Entered Size (Width x Height) & Number of Pcs -->
         <div style="
-          font-size: 9.5px;
-          font-weight: 700;
-          color: #334155;
-          line-height: 1.2;
-          margin-top: 1px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 3px;
+          background: #f8fafc;
+          padding: 2px 4px;
+          border-radius: 3px;
+          border: 1px solid #cbd5e1;
+          width: 100%;
+          overflow: hidden;
         ">
-          Inv #${escapeHtml(String(billNo))}
+          <div style="display: flex; align-items: baseline; gap: 2px; min-width: 0; overflow: hidden;">
+            <span style="font-size: 7.5px; font-weight: 800; color: #475569; text-transform: uppercase; flex-shrink: 0;">Size:</span>
+            <span style="font-size: 10.5px; font-weight: 900; color: #000000; letter-spacing: -0.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(actualSize)}</span>
+          </div>
+          <div style="display: flex; align-items: baseline; flex-shrink: 0;">
+            <span style="font-size: 10.5px; font-weight: 900; color: #000000; white-space: nowrap;">${escapeHtml(pcsText)}</span>
+          </div>
+        </div>
+
+        <!-- Line 4: Customer Name & Inv # -->
+        <div style="
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          border-top: 1.5px solid #000000;
+          padding-top: 2px;
+          text-align: left;
+          min-width: 0;
+          overflow: hidden;
+        ">
+          <div style="
+            font-size: 10px;
+            font-weight: 700;
+            color: #000000;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            line-height: 1.2;
+          ">
+            ${escapeHtml(customerName)}
+          </div>
+          <div style="
+            font-size: 9px;
+            font-weight: 700;
+            color: #334155;
+            line-height: 1.2;
+            margin-top: 1px;
+          ">
+            Inv #${escapeHtml(String(billNo))}
+          </div>
         </div>
       </div>
     </div>
@@ -537,27 +545,32 @@ export function printGlassStickers({ stickersHtml, title = 'Glass Labels 2x2' })
       print-color-adjust: exact !important;
     }
     @page {
-      size: 2in 2in;
-      margin: 0;
+      size: 50mm 50mm;
+      margin: 0 !important;
     }
     html, body {
-      width: 2in !important;
+      width: 50mm !important;
       height: auto !important;
       margin: 0 !important;
       padding: 0 !important;
       background: #ffffff !important;
       color: #000000 !important;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif !important;
+      overflow: visible !important;
     }
     .no-print {
       display: none !important;
     }
+    /* Plain block wrapper (NOT flex) so Chromium strictly honors page-break-after per sticker */
     .glass-sticker-page {
-      width: 2in !important;
-      height: 2in !important;
-      max-width: 2in !important;
-      max-height: 2in !important;
+      display: block !important;
+      width: 50mm !important;
+      height: 48.5mm !important;
+      max-width: 50mm !important;
+      max-height: 48.5mm !important;
+      padding: 1.5mm 3mm 1.5mm 2mm !important;
       margin: 0 !important;
+      overflow: hidden !important;
       page-break-inside: avoid !important;
       break-inside: avoid !important;
       page-break-after: always !important;
