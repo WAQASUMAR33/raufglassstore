@@ -8,6 +8,7 @@ import DateFilterInput from '../components/date-filter-input';
 import { usePinAuth } from '../../hooks/usePinAuth';
 import BiometricAuthDialog from '../components/BiometricAuthDialog';
 import { openAccountLedgerTab, FINANCE_LEDGER_PATH, notifyLedgerDataChanged } from '@/lib/ledger-tabs';
+import { resolveCashAccountForUser, isUsingLinkedUserCashAccount } from '@/lib/user-cash-account';
 import {
   formatCustomerPhoneDisplay,
   formatWhatsAppPhone,
@@ -9372,14 +9373,20 @@ function SalesPageContent() {
                   <Grid container spacing={1} sx={{ mb: 2 }}>
                     <Grid item xs={3}>
                       <Box>
-                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', mb: 1 }}>
-                          <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary' }}>
-                            CASH
-                          </Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                            Bal: {fmtAmt(customers.find(c => c.cus_name === 'Cash Account')?.cus_balance ?? 0)}
-                          </Typography>
-                        </Box>
+                        {(() => {
+                          const effectiveCashAcc = resolveCashAccountForUser(customers, null, customerCategories);
+                          const isLinkedCash = isUsingLinkedUserCashAccount();
+                          return (
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', mb: 1, gap: 0.5 }}>
+                              <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary' }} title={effectiveCashAcc?.cus_name || 'Cash Account'}>
+                                CASH{isLinkedCash && effectiveCashAcc?.cus_name ? ` (${effectiveCashAcc.cus_name})` : ''}
+                              </Typography>
+                              <Typography variant="caption" sx={{ color: 'text.secondary', whiteSpace: 'nowrap' }}>
+                                Bal: {fmtAmt(effectiveCashAcc?.cus_balance ?? 0)}
+                              </Typography>
+                            </Box>
+                          );
+                        })()}
                         <TextField
                           fullWidth
                           size="small"

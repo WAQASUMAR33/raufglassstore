@@ -8,6 +8,7 @@ import { formatDatePK } from '@/lib/date-helper';
 import { BRAND, COMPANY } from '@/lib/brand-theme';
 import { calculateGlassDimensions, getProductFormula, parseSizeDetails } from '@/lib/glass-formula';
 import { openAccountLedgerTab, FINANCE_LEDGER_PATH } from '@/lib/ledger-tabs';
+import { resolveCashAccountForUser } from '@/lib/user-cash-account';
 import DashboardLayout from '../components/dashboard-layout';
 import DateFilterInput from '../components/date-filter-input';
 import SaveProgressBackdrop from '../components/save-progress-backdrop';
@@ -1887,11 +1888,13 @@ function QuotationsPageContent() {
       const cashAmount = parseFloat(paymentData.cash) || 0;
       const bankAmount = parseFloat(paymentData.bank) || 0;
 
+      const effectiveCashAccount = resolveCashAccountForUser(customers);
+
       if (cashAmount > 0) {
         splitPayments.push({
           amount: cashAmount,
           payment_type: 'CASH',
-          debit_account_id: null,
+          debit_account_id: effectiveCashAccount?.cus_id || null,
           credit_account_id: null,
           reference: 'Cash payment'
         });

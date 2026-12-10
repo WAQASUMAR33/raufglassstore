@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { createLedgerEntry, ACCOUNT_NATURE } from '@/lib/ledger-helper';
 import { getNextId } from '@/lib/id-helper';
 import { initBranchScope, resolveUpdatedByUserId } from '@/lib/branch-server';
+import { resolveEffectiveCashAccountIdForRequest } from '@/lib/user-cash-account-server';
 
 const EXPENSE_TX_OPTIONS = { timeout: 60000, maxWait: 60000 };
 import { rejectIfDayClosed } from '@/lib/day-end-guard';
@@ -48,11 +49,32 @@ export async function POST(request) {
             return NextResponse.json({ error: 'Expense is already paid' }, { status: 400 });
         }
 
-        // Get payment account
-        const paymentAccount = await prisma.customer.findUnique({
-            where: { cus_id: parseInt(paid_from_account_id) },
-            select: { cus_balance: true, cus_name: true }
+        // Get payment account (for non-bank / cash payments, non-admin linked users pay from their linked account)
+        let effectiveAccountId = parseInt(paid_from_account_id, 10);
+        const requestedAccount = await prisma.customer.findUnique({
+            where: { cus_id: effectiveAccountId },
+            select: { cus_id: true, cus_balance: true, cus_name: true, customer_category: { select: { cus_cat_title: true } } }
         });
+
+        const isBankAcc =
+            String(requestedAccount?.cus_name || '').toLowerCase().includes('bank') ||
+            String(requestedAccount?.customer_category?.cus_cat_title || '').toLowerCase().includes('bank');
+
+        if (!isBankAcc) {
+            const resolvedCashId = await resolveEffectiveCashAccountIdForRequest(prisma, {
+                request,
+                userId: updated_by,
+                requestedAccountId: effectiveAccountId,
+            });
+            if (resolvedCashId) effectiveAccountId = resolvedCashId;
+        }
+
+        const paymentAccount = effectiveAccountId === requestedAccount?.cus_id
+            ? requestedAccount
+            : await prisma.customer.findUnique({
+                where: { cus_id: effectiveAccountId },
+                select: { cus_id: true, cus_balance: true, cus_name: true }
+            });
 
         if (!paymentAccount) {
             return NextResponse.json({ error: 'Payment account not found' }, { status: 404 });
@@ -75,7 +97,7 @@ export async function POST(request) {
 
             // Create ledger entry using helper: DEBIT to deduct balance from cash/bank
             const ledgerEntryData = createLedgerEntry({
-                cus_id: parseInt(paid_from_account_id),
+                cus_id: effectiveAccountId,
                 opening_balance: currentBalance,
                 debit_amount: expenseAmount,
                 credit_amount: 0,
@@ -99,7 +121,7 @@ export async function POST(request) {
 
             // Update payment account balance
             await tx.customer.update({
-                where: { cus_id: parseInt(paid_from_account_id) },
+                where: { cus_id: effectiveAccountId },
                 data: { cus_balance: newBalance }
             });
 
@@ -108,7 +130,7 @@ export async function POST(request) {
                 where: { exp_id: parseInt(expense_id) },
                 data: {
                     is_paid: true,
-                    paid_from_account_id: parseInt(paid_from_account_id),
+                    paid_from_account_id: effectiveAccountId,
                     payment_date: new Date(),
                     payment_reference: payment_reference || null
                 },

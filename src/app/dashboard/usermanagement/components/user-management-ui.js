@@ -353,6 +353,7 @@ export function StaffExcelGrid({
             <th className={XL.th}>Name</th>
             <th className={XL.th}>Email</th>
             <th className={`${XL.th} w-[130px]`}>Role</th>
+            <th className={`${XL.th} w-[170px]`}>Linked Cash Account</th>
             <th className={`${XL.thCenter} w-20`}>Pages</th>
             <th className={`${XL.thCenter} w-20`}>Status</th>
             <th className={`${XL.thCenter} w-[100px]`}>Actions</th>
@@ -381,6 +382,18 @@ export function StaffExcelGrid({
                 <td className={`${XL.td} text-slate-600`}>{user.email}</td>
                 <td className={XL.td}>
                   <RoleBadge roleKey={user.role} />
+                </td>
+                <td className={XL.td}>
+                  {user.linked_cash_account_id ? (
+                    <span
+                      className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold truncate max-w-[155px]"
+                      title={user.linked_cash_account?.cus_name || `Account #${user.linked_cash_account_id}`}
+                    >
+                      {user.linked_cash_account?.cus_name || `Account #${user.linked_cash_account_id}`}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-slate-400 font-medium">Main Cash Account</span>
+                  )}
                 </td>
                 <td className={XL.tdCenter}>
                   <button

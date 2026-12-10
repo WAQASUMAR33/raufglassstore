@@ -11,6 +11,7 @@ import { rejectIfDayClosed } from '@/lib/day-end-guard';
 import { fetchPaginatedSalesList } from '@/lib/sales-list-query';
 import { logActivity, AUDIT_ACTIONS, AUDIT_MODULES } from '@/lib/audit-logger';
 import { withCache, invalidateCache } from '@/lib/server-cache';
+import { resolveEffectiveCashAccount } from '@/lib/user-cash-account-server';
 
 const SPECIAL_ACCOUNTS_CACHE_TTL_MS = 10 * 60_000;
 const saleLog = () => { };
@@ -231,13 +232,25 @@ async function findOrCreateCashAccount(branchId = 1) {
   return created;
 }
 
-/** Resolves getSpecialAccounts() and ensures a cash account customer exists for ledger / balance updates. */
-async function getSpecialAccountsForSale(branchId) {
+/** Resolves getSpecialAccounts() and ensures a cash account customer exists for ledger / balance updates.
+ *  When a non-admin user (e.g. Accountant / Salesman) has a linked customer/cash account,
+ *  replaces `accounts.cash` with that linked account instead of the Main Company Cash Account. */
+async function getSpecialAccountsForSale(branchId, { request = null, userId = null } = {}) {
   const bid = branchId || 1;
   let accounts = await getSpecialAccounts(bid);
   if (!accounts.cash) {
     const cash = await findOrCreateCashAccount(bid);
     if (cash) accounts = { ...accounts, cash };
+  }
+  if (request || userId) {
+    const effectiveCash = await resolveEffectiveCashAccount(prisma, {
+      request,
+      userId,
+      fallbackCashAccount: accounts.cash,
+    });
+    if (effectiveCash) {
+      accounts = { ...accounts, cash: effectiveCash };
+    }
   }
   return accounts;
 }
@@ -1648,8 +1661,10 @@ export async function POST(request) {
     // }
 
     // Get special accounts BEFORE transaction (for better performance)
-    const specialAccounts = isQuotation ? null : await getSpecialAccountsForSale(branchId);
     const validatedUpdatedBy = await resolveUpdatedByUserId(request, updated_by, prisma);
+    const specialAccounts = isQuotation
+      ? null
+      : await getSpecialAccountsForSale(branchId, { request, userId: validatedUpdatedBy });
 
     // Detect if this is a loaded order (order being converted to sale)
     // Check: (1) explicit flag, or (2) reference contains "Converted from Order"
@@ -2808,7 +2823,9 @@ export async function PUT(request) {
     }
 
     // Get special accounts BEFORE transaction
-    const specialAccounts = isSkipLedger ? null : await getSpecialAccountsForSale(branchId);
+    const specialAccounts = isSkipLedger
+      ? null
+      : await getSpecialAccountsForSale(branchId, { request, userId: updated_by });
 
     const affectedCusIds = new Set();
     const oldOpeningBalances = {};

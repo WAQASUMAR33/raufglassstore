@@ -13,6 +13,7 @@ import {
 } from '@mui/icons-material';
 import { useRouter } from 'next/navigation';
 import { BRAND, COMPANY } from '@/lib/brand-theme';
+import { getEffectiveCashAccountsList } from '@/lib/user-cash-account';
 import { buildEmployeeReceiptPrintHtml, downloadEmployeeReceiptPdf } from '@/lib/employee-receipt-pdf';
 import { useHrRefresh, useHrRefreshVersion, HR_KEYS } from '../context/HrRefreshContext';
 import { useHrEmployeeOptions } from '../hooks/useHrEmployeeOptions';
@@ -76,11 +77,7 @@ export default function EmployeeReceiveTab() {
   });
 
   const cashAccounts = useMemo(
-    () => accounts.filter((a) => {
-      const t = (a.customer_type?.cus_type_title || '').toLowerCase();
-      const c = (a.customer_category?.cus_cat_title || '').toLowerCase();
-      return t.includes('cash') && c.includes('cash');
-    }),
+    () => getEffectiveCashAccountsList(accounts),
     [accounts]
   );
 

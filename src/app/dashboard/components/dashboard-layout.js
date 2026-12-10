@@ -97,7 +97,35 @@ export default function DashboardLayout({ children }) {
       };
       window.addEventListener('branch-changed', onBranchChanged);
 
+      // Silently sync latest role / allowed_modules / linked_cash_account_id from server
+      let activeSync = true;
+      fetch('/api/auth/me')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!activeSync || !data?.user?.user_id) return;
+          const fresh = data.user;
+          const cur = userRef.current;
+          if (!cur || Number(cur.user_id) !== Number(fresh.user_id)) return;
+          const changed =
+            (cur.linked_cash_account_id ?? null) !== (fresh.linked_cash_account_id ?? null) ||
+            cur.role !== fresh.role ||
+            JSON.stringify(cur.allowed_modules ?? null) !== JSON.stringify(fresh.allowed_modules ?? null);
+          if (changed) {
+            const merged = { ...cur, ...fresh };
+            setUser(merged);
+            userRef.current = merged;
+            try {
+              localStorage.setItem('user', JSON.stringify(merged));
+            } catch {
+              /* ignore storage errors */
+            }
+            window.dispatchEvent(new CustomEvent('user-profile-updated', { detail: merged }));
+          }
+        })
+        .catch(() => {});
+
       return () => {
+        activeSync = false;
         window.removeEventListener('branch-changed', onBranchChanged);
       };
     } catch (error) {

@@ -4,6 +4,7 @@ import { initBranchScope } from '@/lib/branch-server';
 import { rejectIfDayClosed } from '@/lib/day-end-guard';
 import { createLedgerEntry } from '@/lib/ledger-helper';
 import { getNextId } from '@/lib/id-helper';
+import { resolveEffectiveCashAccountIdForRequest } from '@/lib/user-cash-account-server';
 import {
   ensureEmployeeLedgerSchema,
   employeeReceiptBillNo,
@@ -156,12 +157,20 @@ export async function POST(request) {
 
     const empId = parseInt(emp_id, 10);
     const amt = parseFloat(amount);
-    const accId = parseInt(account_id, 10);
+    const payMode = payment_mode || 'CASH';
+    let accId = parseInt(account_id, 10);
+    if (payMode === 'CASH') {
+      const resolvedCashId = await resolveEffectiveCashAccountIdForRequest(prisma, {
+        request,
+        userId: body.updated_by,
+        requestedAccountId: accId,
+      });
+      if (resolvedCashId) accId = resolvedCashId;
+    }
     if (!empId) return NextResponse.json({ error: 'Employee is required' }, { status: 400 });
     if (!amt || amt <= 0) return NextResponse.json({ error: 'Valid amount is required' }, { status: 400 });
     if (!accId) return NextResponse.json({ error: 'Cash or bank account is required' }, { status: 400 });
 
-    const payMode = payment_mode || 'CASH';
     const dateStr = receipt_date ? String(receipt_date).slice(0, 10) : new Date().toISOString().slice(0, 10);
 
     await ensureEmployeeLedgerSchema(prisma);

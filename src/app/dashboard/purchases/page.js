@@ -8,6 +8,7 @@ import DateFilterInput from '../components/date-filter-input';
 import { usePinAuth } from '../../hooks/usePinAuth';
 import BiometricAuthDialog from '../components/BiometricAuthDialog';
 import { openAccountLedgerTab, FINANCE_LEDGER_PATH, notifyLedgerDataChanged } from '@/lib/ledger-tabs';
+import { resolveCashAccountForUser, isUsingLinkedUserCashAccount } from '@/lib/user-cash-account';
 import { BRAND, COMPANY } from '@/lib/brand-theme';
 import {
   PurchaseInvoiceA4Document,
@@ -2459,15 +2460,8 @@ function PurchasesPageContent() {
 
       // Set credit account based on payment type
       if (cashPayment > 0) {
-        // If cash payment, credit cash account
-        const cashAccount = customers.find(customer =>
-          customer.cus_name === 'Cash Account'
-        );
-        console.log('🔍 Looking for cash account:', {
-          allCustomers: customers.map(c => ({ id: c.cus_id, name: c.cus_name, type: c.cus_type })),
-          cashCustomers: customers.filter(c => c.cus_name.toLowerCase().includes('cash')),
-          foundCashAccount: cashAccount
-        });
+        // Resolve effective cash account (Admin → Main Cash Account; non-admin linked user → linked customer account)
+        const cashAccount = resolveCashAccountForUser(customers);
         creditAccountId = cashAccount ? cashAccount.cus_id : formData.cus_id;
       } else if (bankPayment > 0) {
         // If bank payment, use selected bank account
@@ -5540,12 +5534,20 @@ function PurchasesPageContent() {
                   <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
                     <Box sx={PURCHASE_PAYMENT_ROW_SX}>
                       <Box sx={PURCHASE_ENTRY_CELL_SX}>
-                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.75, minHeight: 22, gap: 1 }}>
-                          <Typography sx={{ ...PURCHASE_ENTRY_LABEL_SX, mb: 0 }}>CASH PAYMENT</Typography>
-                          <Typography variant="caption" sx={{ color: '#64748b', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                            Bal: {fmtAmt(customers.find(c => c.cus_name === 'Cash Account')?.cus_balance ?? 0)}
-                          </Typography>
-                        </Box>
+                        {(() => {
+                          const effectiveCashAcc = resolveCashAccountForUser(customers);
+                          const isLinkedCash = isUsingLinkedUserCashAccount();
+                          return (
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.75, minHeight: 22, gap: 1 }}>
+                              <Typography sx={{ ...PURCHASE_ENTRY_LABEL_SX, mb: 0 }} title={effectiveCashAcc?.cus_name || 'Cash Account'}>
+                                CASH PAYMENT{isLinkedCash && effectiveCashAcc?.cus_name ? ` (${effectiveCashAcc.cus_name})` : ''}
+                              </Typography>
+                              <Typography variant="caption" sx={{ color: '#64748b', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                Bal: {fmtAmt(effectiveCashAcc?.cus_balance ?? 0)}
+                              </Typography>
+                            </Box>
+                          );
+                        })()}
                         <TextField
                           fullWidth
                           size="small"
@@ -5853,7 +5855,7 @@ function PurchasesPageContent() {
                             LOADING / LABOUR
                           </Typography>
                           <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', fontSize: '0.68rem', lineHeight: 1.2 }}>
-                            Paid from Cash Account
+                            Paid from {resolveCashAccountForUser(customers)?.cus_name || 'Cash Account'}
                           </Typography>
                         </Box>
                         <TextField

@@ -12,6 +12,7 @@ import DateFilterInput from '../components/date-filter-input';
 import { usePinAuth } from '../../hooks/usePinAuth';
 import BiometricAuthDialog from '../components/BiometricAuthDialog';
 import { notifyLedgerDataChanged } from '@/lib/ledger-tabs';
+import { resolveCashAccountForUser, isUsingLinkedUserCashAccount } from '@/lib/user-cash-account';
 import {
   matchSearchPattern,
   filterCustomerDropdown,
@@ -1324,14 +1325,17 @@ function OrdersPageContent() {
     }
   }, [customers, customerCategories, customerTypes]);
 
-  // Extract cash account when customers + categories are ready
+  // Extract effective cash account (Admin → Main Cash Account; non-admin linked user → linked customer account)
   useEffect(() => {
-    if (customers.length > 0 && customerCategories.length > 0) {
-      const cashCat = customerCategories.find(c => c.cus_cat_title?.toLowerCase().includes('cash'));
-      if (cashCat) {
-        const found = customers.find(c => c.cus_category === cashCat.cus_cat_id);
-        setCashAccount(found || null);
+    const syncCashAcc = () => {
+      if (customers.length > 0) {
+        setCashAccount(resolveCashAccountForUser(customers, null, customerCategories));
       }
+    };
+    syncCashAcc();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('user-profile-updated', syncCashAcc);
+      return () => window.removeEventListener('user-profile-updated', syncCashAcc);
     }
   }, [customers, customerCategories]);
 
@@ -5772,12 +5776,12 @@ function OrdersPageContent() {
                   <Grid container spacing={1} sx={{ mb: 2 }}>
                     <Grid item xs={3}>
                       <Box>
-                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
-                          <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary' }}>
-                            CASH
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1, gap: 0.5 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary' }} title={cashAccount?.cus_name || 'Cash Account'}>
+                            CASH{isUsingLinkedUserCashAccount() && cashAccount?.cus_name ? ` (${cashAccount.cus_name})` : ''}
                           </Typography>
                           {cashAccount && (
-                            <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.7rem' }}>
+                            <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
                               {fmtAmt(cashAccount.cus_balance || 0)}
                             </Typography>
                           )}

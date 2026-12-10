@@ -13,6 +13,7 @@ import {
 } from '@mui/icons-material';
 import { useRouter } from 'next/navigation';
 import { BRAND } from '@/lib/brand-theme';
+import { getEffectiveCashAccountsList } from '@/lib/user-cash-account';
 import { useHrRefresh, useHrRefreshVersion, HR_KEYS } from '../context/HrRefreshContext';
 import { useHrEmployeeOptions } from '../hooks/useHrEmployeeOptions';
 import HrStatCard from './shared/HrStatCard';
@@ -88,11 +89,10 @@ export default function SalaryAdvanceTab() {
   const advancesVersion = useHrRefreshVersion(HR_KEYS.advances);
   const { invalidatePayrollFlow } = useHrRefresh();
 
-  const cashAccountsList = useMemo(() => paymentAccounts.filter((account) => {
-    const typeTitle = account.customer_type?.cus_type_title?.toLowerCase() || '';
-    const catTitle = account.customer_category?.cus_cat_title?.toLowerCase() || '';
-    return typeTitle.includes('cash') && catTitle.includes('cash');
-  }), [paymentAccounts]);
+  const cashAccountsList = useMemo(
+    () => getEffectiveCashAccountsList(paymentAccounts),
+    [paymentAccounts]
+  );
 
   const bankAccountsList = useMemo(() => paymentAccounts.filter((account) => {
     const typeTitle = account.customer_type?.cus_type_title?.toLowerCase() || '';

@@ -9,6 +9,7 @@ import DateFilterInput from '../components/date-filter-input';
 import { usePinAuth } from '../../hooks/usePinAuth';
 import BiometricAuthDialog from '../components/BiometricAuthDialog';
 import { notifyLedgerDataChanged } from '@/lib/ledger-tabs';
+import { resolveCashAccountForUser, isUsingLinkedUserCashAccount } from '@/lib/user-cash-account';
 import {
   matchSearchPattern,
   filterCustomerDropdown,
@@ -2082,6 +2083,22 @@ export default function SaleReturnsPage() {
                                   renderInput={(params) => <TextField {...params} label="Refund Via" onFocus={(e) => e.target.select()} sx={STYLES.input} />}
                                 />
                               </Grid>
+                              {formData.payment_type === 'CASH' && (() => {
+                                const effectiveCashAcc = resolveCashAccountForUser(customers);
+                                if (!effectiveCashAcc) return null;
+                                return (
+                                  <Grid item xs={12}>
+                                    <Box sx={{ px: 1.5, py: 0.75, borderRadius: '8px', bgcolor: isUsingLinkedUserCashAccount() ? '#ecfdf5' : '#f8fafc', border: '1px solid', borderColor: isUsingLinkedUserCashAccount() ? '#a7f3d0' : '#e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                      <Typography variant="caption" sx={{ fontWeight: 700, color: isUsingLinkedUserCashAccount() ? '#065f46' : '#475569' }}>
+                                        Cash Account: {effectiveCashAcc.cus_name}
+                                      </Typography>
+                                      <Typography variant="caption" sx={{ fontWeight: 700, color: '#334155' }}>
+                                        Bal: PKR {fmtAmt(effectiveCashAcc.cus_balance || 0)}
+                                      </Typography>
+                                    </Box>
+                                  </Grid>
+                                );
+                              })()}
                             </Grid>
                           </Stack>
                         </Grid>

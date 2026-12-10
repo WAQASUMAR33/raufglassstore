@@ -3,6 +3,7 @@ import { centralPrisma } from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
 import { isHqUser } from '@/lib/branch-roles';
 import { normalizeUserForClient, resolveStaffRole, toDbRole } from '@/lib/user-role';
+import { getUserLinkedCashAccountId } from '@/lib/user-cash-account-server';
 import { logActivity, AUDIT_ACTIONS, AUDIT_MODULES } from '@/lib/audit-logger';
 
 // Helper for JSON errors
@@ -138,8 +139,11 @@ export async function POST(request) {
 
     // Remove password from response
     const { password: _, ...userWithoutPassword } = user;
+    const linkedCashAccountId = await getUserLinkedCashAccountId(user.user_id);
     const clientUser = normalizeUserForClient(
-      roleNeedsSync ? { ...userWithoutPassword, role: resolvedRole } : userWithoutPassword
+      roleNeedsSync
+        ? { ...userWithoutPassword, role: resolvedRole, linked_cash_account_id: linkedCashAccountId }
+        : { ...userWithoutPassword, linked_cash_account_id: linkedCashAccountId }
     );
     const is_hq = userIsHq;
 

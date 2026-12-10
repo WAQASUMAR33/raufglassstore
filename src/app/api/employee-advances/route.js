@@ -4,6 +4,7 @@ import { initBranchScope } from '@/lib/branch-server';
 import { rejectIfDayClosed } from '@/lib/day-end-guard';
 import { createLedgerEntry } from '@/lib/ledger-helper';
 import { getNextId } from '@/lib/id-helper';
+import { resolveEffectiveCashAccountIdForRequest } from '@/lib/user-cash-account-server';
 import {
   ensureEmployeeLedgerSchema,
   recordEmployeeAdvanceDebit,
@@ -323,7 +324,23 @@ export async function POST(request) {
       return NextResponse.json({ error: planErr.message }, { status: 400 });
     }
 
-    const { storeMode: payMode, accountId: accId, legs, paymentSplit } = paymentPlan;
+    const { storeMode: payMode, legs, paymentSplit } = paymentPlan;
+    let accId = paymentPlan.accountId;
+
+    // Resolve effective cash account for CASH legs (non-admin linked user → their linked customer/cash account)
+    for (const leg of legs) {
+      if (leg.paymentMode === 'CASH') {
+        const resolvedCashId = await resolveEffectiveCashAccountIdForRequest(prisma, {
+          request,
+          userId: body.updated_by,
+          requestedAccountId: leg.accountId,
+        });
+        if (resolvedCashId) {
+          leg.accountId = resolvedCashId;
+          if (payMode === 'CASH') accId = resolvedCashId;
+        }
+      }
+    }
     const advDate = advance_date ? advance_date : new Date().toISOString().split('T')[0];
     const reasonText = reason ? String(reason).replace(/'/g, "''") : '';
 

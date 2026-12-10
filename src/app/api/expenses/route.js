@@ -4,6 +4,7 @@ import { createLedgerEntry, ACCOUNT_NATURE } from '@/lib/ledger-helper';
 import { getNextId } from '@/lib/id-helper';
 import { initBranchScope, resolveUpdatedByUserId } from '@/lib/branch-server';
 import { rejectIfDayClosed } from '@/lib/day-end-guard';
+import { resolveEffectiveCashAccountIdForRequest } from '@/lib/user-cash-account-server';
 
 const EXPENSE_TX_OPTIONS = { timeout: 60000, maxWait: 60000 };
 
@@ -196,12 +197,22 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Amount must be greater than zero' }, { status: 400 });
     }
 
+    // Resolve effective cash account (Admin → selected cash account; non-admin linked user → their linked account)
+    const effectiveCashAccountId =
+      paymentMethod === 'CASH' || paymentMethod === 'PARTIAL'
+        ? await resolveEffectiveCashAccountIdForRequest(prisma, {
+            request,
+            userId: updated_by,
+            requestedAccountId: paid_from_account_id,
+          })
+        : null;
+
     // Validate based on payment method
     let cashAmt = 0;
     let bankAmt = 0;
 
     if (paymentMethod === 'CASH') {
-      if (!paid_from_account_id) {
+      if (!effectiveCashAccountId) {
         return NextResponse.json({ error: 'Cash account is required for cash payments' }, { status: 400 });
       }
       cashAmt = expenseAmount;
@@ -211,7 +222,7 @@ export async function POST(request) {
       }
       bankAmt = expenseAmount;
     } else if (paymentMethod === 'PARTIAL') {
-      if (!paid_from_account_id || !bank_account_id) {
+      if (!effectiveCashAccountId || !bank_account_id) {
         return NextResponse.json({ error: 'Both cash and bank accounts are required for partial payments' }, { status: 400 });
       }
       cashAmt = parseFloat(cash_amount || 0);
@@ -246,7 +257,7 @@ export async function POST(request) {
       const accountFetches = [];
       if (cashAmt > 0) {
         accountFetches.push(
-          tx.customer.findUnique({ where: { cus_id: parseInt(paid_from_account_id) } })
+          tx.customer.findUnique({ where: { cus_id: effectiveCashAccountId } })
         );
       }
       if (bankAmt > 0) {
@@ -281,7 +292,7 @@ export async function POST(request) {
           exp_detail: exp_detail?.trim() || null,
           exp_amount: expenseAmount,
           is_paid: true,
-          paid_from_account_id: cashAmt > 0 ? parseInt(paid_from_account_id) : null,
+          paid_from_account_id: cashAmt > 0 ? effectiveCashAccountId : null,
           cash_amount: cashAmt,
           bank_account_id: bankAmt > 0 ? parseInt(bank_account_id) : null,
           bank_amount: bankAmt,
@@ -392,12 +403,22 @@ export async function PUT(request) {
       return NextResponse.json({ error: 'Amount must be greater than zero' }, { status: 400 });
     }
 
+    // Resolve effective cash account for PUT (Admin → selected cash account; non-admin linked user → their linked account)
+    const effectiveCashAccountIdPut =
+      paymentMethod === 'CASH' || paymentMethod === 'PARTIAL'
+        ? await resolveEffectiveCashAccountIdForRequest(prisma, {
+            request,
+            userId: updated_by,
+            requestedAccountId: paid_from_account_id,
+          })
+        : null;
+
     // Validate based on payment method
     let cashAmt = 0;
     let bankAmt = 0;
 
     if (paymentMethod === 'CASH') {
-      if (!paid_from_account_id) {
+      if (!effectiveCashAccountIdPut) {
         return NextResponse.json({ error: 'Cash account is required for cash payments' }, { status: 400 });
       }
       cashAmt = expenseAmount;
@@ -407,7 +428,7 @@ export async function PUT(request) {
       }
       bankAmt = expenseAmount;
     } else if (paymentMethod === 'PARTIAL') {
-      if (!paid_from_account_id || !bank_account_id) {
+      if (!effectiveCashAccountIdPut || !bank_account_id) {
         return NextResponse.json({ error: 'Both cash and bank accounts are required for partial payments' }, { status: 400 });
       }
       cashAmt = parseFloat(cash_amount || 0);
@@ -485,7 +506,7 @@ export async function PUT(request) {
           exp_detail: exp_detail?.trim() || null,
           exp_amount: expenseAmount,
           is_paid: true,
-          paid_from_account_id: cashAmt > 0 ? parseInt(paid_from_account_id) : null,
+          paid_from_account_id: cashAmt > 0 ? effectiveCashAccountIdPut : null,
           cash_amount: cashAmt,
           bank_account_id: bankAmt > 0 ? parseInt(bank_account_id) : null,
           bank_amount: bankAmt,
@@ -511,7 +532,7 @@ export async function PUT(request) {
 
       if (cashAmt > 0) {
         cashAccount = await tx.customer.findUnique({
-          where: { cus_id: parseInt(paid_from_account_id) }
+          where: { cus_id: effectiveCashAccountIdPut }
         });
         if (!cashAccount) throw new Error('Cash account not found');
       }

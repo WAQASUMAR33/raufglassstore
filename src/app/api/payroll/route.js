@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { initBranchScope } from '@/lib/branch-server';
 import { createLedgerEntry } from '@/lib/ledger-helper';
 import { getNextId } from '@/lib/id-helper';
+import { resolveEffectiveCashAccountIdForRequest } from '@/lib/user-cash-account-server';
 import {
   calcPayroll,
   aggregateAttendanceForPayroll,
@@ -1185,6 +1186,18 @@ export async function POST(request) {
       const payment = parseClearancePayment(body, totalPayable);
       if (payment.error) {
         return NextResponse.json({ error: payment.error }, { status: 400 });
+      }
+
+      // Resolve effective cash account (Admin → selected cash account; non-admin linked user → their linked customer/cash account)
+      if (payment.cashAmt > 0) {
+        const resolvedCashAccId = await resolveEffectiveCashAccountIdForRequest(prisma, {
+          request,
+          userId: body.updated_by,
+          requestedAccountId: payment.paid_from_account_id,
+        });
+        if (resolvedCashAccId) {
+          payment.paid_from_account_id = resolvedCashAccId;
+        }
       }
 
       const payDate = new Date().toISOString().split('T')[0];

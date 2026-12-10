@@ -121,6 +121,7 @@ export function sanitizeUserForRequest(user) {
     branch_id: safe.branch_id ?? null,
     status: safe.status,
     allowed_modules: safe.allowed_modules ?? null,
+    linked_cash_account_id: safe.linked_cash_account_id ?? null,
     fingerprint_enrolled: safe.fingerprint_enrolled === true,
     ...(branch ? { branch } : {}),
   };

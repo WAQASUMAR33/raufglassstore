@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isHqUser } from "@/lib/branch-roles";
+import { getUserLinkedCashAccountId } from "@/lib/user-cash-account-server";
 import {
   getMinScoreThreshold,
   matchFingerprint,
@@ -157,7 +158,11 @@ export async function POST(req) {
     await setSessionCookie(token);
   }
 
-  const userPayload = sanitizeLoginUser(matchedRow.user);
+  const linkedCashAccountId = await getUserLinkedCashAccountId(matchedRow.user.user_id);
+  const userPayload = {
+    ...sanitizeLoginUser(matchedRow.user),
+    linked_cash_account_id: linkedCashAccountId,
+  };
 
   return NextResponse.json({
     ok: true,

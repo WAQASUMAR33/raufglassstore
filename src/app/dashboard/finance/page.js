@@ -3,6 +3,7 @@
 import { useState, useEffect, Fragment, useMemo, useRef, useCallback, forwardRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { getCreatedByName, parseAppDateTime, formatDatePK, formatTimePK } from '@/lib/date-helper';
+import { getEffectiveCashAccountsList } from '@/lib/user-cash-account';
 import {
   PurchaseInvoiceA4Document,
   buildPurchaseA4PrintHtml,
@@ -1588,10 +1589,7 @@ function FinancePageContent() {
   const [printToDate, setPrintToDate] = useState('');
 
   const deriveCashBankAccounts = useCallback((allCustomers) => {
-    const cashAccs = allCustomers.filter((c) => {
-      const title = (c.customer_category?.cus_cat_title || '').toLowerCase();
-      return title.includes('cash');
-    });
+    const cashAccs = getEffectiveCashAccountsList(allCustomers);
     const bankAccs = allCustomers.filter((c) => {
       const title = (c.customer_category?.cus_cat_title || '').toLowerCase();
       return title.includes('bank');
@@ -1603,6 +1601,15 @@ function FinancePageContent() {
   useEffect(() => {
     if (customers && customers.length > 0) {
       deriveCashBankAccounts(customers);
+    }
+    const onProfileUpdated = () => {
+      if (customers && customers.length > 0) {
+        deriveCashBankAccounts(customers);
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('user-profile-updated', onProfileUpdated);
+      return () => window.removeEventListener('user-profile-updated', onProfileUpdated);
     }
   }, [customers, deriveCashBankAccounts]);
 

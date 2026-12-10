@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
-import { centralPrisma } from '@/lib/prisma';
+import { centralPrisma, prisma } from '@/lib/prisma';
+import { initBranchScope } from '@/lib/branch-server';
 import {
   resolveUserManagementScope,
   userListWhere,
@@ -10,6 +11,13 @@ import {
   loadBranchMeta,
   normalizeUserForClient,
 } from '@/lib/user-management-access';
+import {
+  ensureUserLinkedCashAccountColumn,
+  getUserLinkedCashAccountId,
+  getUserLinkedCashAccountIdsMap,
+  saveUserLinkedCashAccountId,
+} from '@/lib/user-cash-account-server';
+import { canLinkCustomerCashAccount } from '@/lib/user-cash-account';
 import { logActivity, AUDIT_ACTIONS, AUDIT_MODULES } from '@/lib/audit-logger';
 
 function errorResponse(message, status = 400) {
@@ -25,10 +33,39 @@ const userInclude = {
   },
 };
 
-function sanitizeUser(user) {
+function sanitizeUser(user, linkedCashAccountId = null, linkedCashAccount = null) {
   if (!user) return user;
   const { password, ...rest } = user;
-  return normalizeUserForClient(rest);
+  return normalizeUserForClient({
+    ...rest,
+    linked_cash_account_id: linkedCashAccountId ?? null,
+    linked_cash_account: linkedCashAccount ?? null,
+  });
+}
+
+async function resolveLinkedCustomerMap(request, cusIds = []) {
+  const uniqueIds = [...new Set(cusIds.map((id) => parseInt(id, 10)).filter((id) => Number.isFinite(id) && id > 0))];
+  const map = new Map();
+  if (uniqueIds.length === 0) return map;
+  try {
+    const branchScope = await initBranchScope(request);
+    if (branchScope?.error) return map;
+    const customers = await prisma.customer.findMany({
+      where: { cus_id: { in: uniqueIds } },
+      select: { cus_id: true, cus_name: true, cus_phone_no: true, cus_balance: true },
+    });
+    for (const c of customers) {
+      map.set(Number(c.cus_id), {
+        cus_id: Number(c.cus_id),
+        cus_name: c.cus_name,
+        cus_phone_no: c.cus_phone_no || '',
+        cus_balance: parseFloat(c.cus_balance || 0),
+      });
+    }
+  } catch (err) {
+    console.warn('⚠️ resolveLinkedCustomerMap failed:', err?.message);
+  }
+  return map;
 }
 
 /** GET — branch-scoped user list */
@@ -40,6 +77,8 @@ export async function GET(request) {
   const id = searchParams.get('id') ? parseInt(searchParams.get('id'), 10) : null;
 
   try {
+    await ensureUserLinkedCashAccountColumn();
+
     if (id) {
       const user = await centralPrisma.users.findUnique({
         where: { user_id: id },
@@ -48,7 +87,9 @@ export async function GET(request) {
       if (!user) return errorResponse('User not found', 404);
       const block = assertCanModifyUser(scope, user);
       if (block) return errorResponse(block, 403);
-      return NextResponse.json(sanitizeUser(user));
+      const linkedId = await getUserLinkedCashAccountId(user.user_id);
+      const cusMap = await resolveLinkedCustomerMap(request, linkedId ? [linkedId] : []);
+      return NextResponse.json(sanitizeUser(user, linkedId, linkedId ? cusMap.get(linkedId) || null : null));
     }
 
     const users = await centralPrisma.users.findMany({
@@ -57,10 +98,17 @@ export async function GET(request) {
       orderBy: [{ role: 'asc' }, { full_name: 'asc' }],
     });
 
+    const linkedIdMap = await getUserLinkedCashAccountIdsMap(users.map((u) => u.user_id));
+    const linkedCusIds = [...linkedIdMap.values()].filter(Boolean);
+    const cusMap = await resolveLinkedCustomerMap(request, linkedCusIds);
+
     const branch = scope.branchId ? await loadBranchMeta(scope.branchId) : null;
 
     return NextResponse.json({
-      users: users.map(sanitizeUser),
+      users: users.map((u) => {
+        const linkedId = linkedIdMap.get(Number(u.user_id)) ?? null;
+        return sanitizeUser(u, linkedId, linkedId ? cusMap.get(linkedId) || null : null);
+      }),
       branch,
       scope: {
         branch_id: scope.branchId,
@@ -83,8 +131,9 @@ export async function POST(request) {
   }
 
   try {
+    await ensureUserLinkedCashAccountColumn();
     const body = await request.json();
-    const { full_name, email, password, role, status, is_verified, allowed_modules } = body;
+    const { full_name, email, password, role, status, is_verified, allowed_modules, linked_cash_account_id } = body;
 
     if (!full_name?.trim()) return errorResponse('Full name is required');
     if (!email?.trim()) return errorResponse('Email is required');
@@ -122,6 +171,11 @@ export async function POST(request) {
       include: userInclude,
     });
 
+    const savedLinkedId = canLinkCustomerCashAccount(roleKey)
+      ? await saveUserLinkedCashAccountId(newUser.user_id, linked_cash_account_id)
+      : await saveUserLinkedCashAccountId(newUser.user_id, null);
+    const cusMap = await resolveLinkedCustomerMap(request, savedLinkedId ? [savedLinkedId] : []);
+
     logActivity({
       request,
       branchId: scope.branchId,
@@ -134,12 +188,13 @@ export async function POST(request) {
         email: newUser.email,
         role: newUser.role,
         branch_id: scope.branchId,
+        linked_cash_account_id: savedLinkedId,
       },
     }).catch(() => {});
 
     return NextResponse.json(
       {
-        ...sanitizeUser(newUser),
+        ...sanitizeUser(newUser, savedLinkedId, savedLinkedId ? cusMap.get(savedLinkedId) || null : null),
         login_hint: {
           portal: '/login/branch',
           branch_code: branch.branch_code,
@@ -160,8 +215,9 @@ export async function PUT(request) {
   if (scope.error) return scope.error;
 
   try {
+    await ensureUserLinkedCashAccountColumn();
     const body = await request.json();
-    const { id, full_name, email, password, role, status, is_verified, allowed_modules } = body;
+    const { id, full_name, email, password, role, status, is_verified, allowed_modules, linked_cash_account_id } = body;
 
     if (!id) return errorResponse('User ID is required');
 
@@ -213,7 +269,24 @@ export async function PUT(request) {
       include: userInclude,
     });
 
-    return NextResponse.json(sanitizeUser(updated));
+    // If caller explicitly passed linked_cash_account_id, save it (cleared if role is not linkable);
+    // if omitted (e.g. role-template bulk sync or status toggle), preserve existing value when role stays linkable.
+    let finalLinkedId;
+    if (Object.prototype.hasOwnProperty.call(body, 'linked_cash_account_id')) {
+      finalLinkedId = canLinkCustomerCashAccount(roleKey)
+        ? await saveUserLinkedCashAccountId(updated.user_id, linked_cash_account_id)
+        : await saveUserLinkedCashAccountId(updated.user_id, null);
+    } else if (!canLinkCustomerCashAccount(roleKey)) {
+      finalLinkedId = await saveUserLinkedCashAccountId(updated.user_id, null);
+    } else {
+      finalLinkedId = await getUserLinkedCashAccountId(updated.user_id);
+    }
+
+    const cusMap = await resolveLinkedCustomerMap(request, finalLinkedId ? [finalLinkedId] : []);
+
+    return NextResponse.json(
+      sanitizeUser(updated, finalLinkedId, finalLinkedId ? cusMap.get(finalLinkedId) || null : null)
+    );
   } catch (err) {
     console.error('PUT /api/users', err);
     return errorResponse('Failed to update user', 500);

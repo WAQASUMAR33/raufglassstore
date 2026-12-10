@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { formatDatePK, formatDateTimePK, parseAppDateTime } from '@/lib/date-helper';
 import { notifyLedgerDataChanged } from '@/lib/ledger-tabs';
+import { getEffectiveCashAccountsList, resolveCashAccountForUser } from '@/lib/user-cash-account';
 import {
   Plus,
   Edit,
@@ -158,23 +159,20 @@ export default function ExpensesPage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [currentView, viewingVoucher]);
 
-  useEffect(() => {
-    if (paymentAccounts.length > 0 && !formData.paid_from_account_id && (formData.paymentMethod === 'CASH' || formData.paymentMethod === 'PARTIAL')) {
-      const defaultCashAcc = paymentAccounts.find((acc) => {
-        const typeTitle = acc.customer_type?.cus_type_title?.toLowerCase() || '';
-        const catTitle = acc.customer_category?.cus_cat_title?.toLowerCase() || '';
-        return typeTitle.includes('cash') && catTitle.includes('cash');
-      });
-      if (defaultCashAcc) setFormData((prev) => ({ ...prev, paid_from_account_id: defaultCashAcc.cus_id.toString() }));
-    }
-  }, [paymentAccounts, formData.paymentMethod, formData.paid_from_account_id]);
+  const cashAccountsList = useMemo(
+    () => getEffectiveCashAccountsList(paymentAccounts),
+    [paymentAccounts]
+  );
 
-  const cashAccountsList = useMemo(() =>
-    paymentAccounts.filter((a) => {
-      const t = a.customer_type?.cus_type_title?.toLowerCase() || '';
-      const c = a.customer_category?.cus_cat_title?.toLowerCase() || '';
-      return t.includes('cash') && c.includes('cash');
-    }), [paymentAccounts]);
+  useEffect(() => {
+    if (paymentAccounts.length > 0 && (formData.paymentMethod === 'CASH' || formData.paymentMethod === 'PARTIAL')) {
+      const currentValid = cashAccountsList.some((a) => String(a.cus_id) === String(formData.paid_from_account_id));
+      if (!formData.paid_from_account_id || !currentValid) {
+        const defaultCashAcc = cashAccountsList[0] || resolveCashAccountForUser(paymentAccounts);
+        if (defaultCashAcc) setFormData((prev) => ({ ...prev, paid_from_account_id: defaultCashAcc.cus_id.toString() }));
+      }
+    }
+  }, [paymentAccounts, cashAccountsList, formData.paymentMethod, formData.paid_from_account_id]);
 
   const bankAccountsList = useMemo(() =>
     paymentAccounts.filter((a) => {

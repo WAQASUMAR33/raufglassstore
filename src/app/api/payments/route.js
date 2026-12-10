@@ -6,6 +6,7 @@ import { initBranchScope, resolveUpdatedByUserId } from '@/lib/branch-server';
 import { rejectIfDayClosed } from '@/lib/day-end-guard';
 import { persistPaymentLedger, recalculateLedgerBalances } from '@/lib/payment-ledger-writer';
 import { invalidateCache } from '@/lib/server-cache';
+import { resolveEffectiveCashAccountIdForRequest } from '@/lib/user-cash-account-server';
 
 // GET - Fetch all payments with related data
 export async function GET(request) {
@@ -160,9 +161,18 @@ export async function POST(request) {
       }, { status: 400 });
     }
 
+    // Resolve effective cash account (Admin → selected cash account; non-admin linked user → their linked customer/cash account)
+    const effectiveCashAccountId = parseFloat(cash_amount) > 0
+      ? await resolveEffectiveCashAccountIdForRequest(prisma, {
+          request,
+          userId: validatedCreatedBy,
+          requestedAccountId: cash_account_id,
+        })
+      : (cash_account_id ? parseInt(cash_account_id, 10) : null);
+
     // Get current balances and categories for all affected accounts (BEFORE transaction)
     const affectedAccountIds = [parseInt(account_id)];
-    if (cash_account_id) affectedAccountIds.push(parseInt(cash_account_id));
+    if (effectiveCashAccountId) affectedAccountIds.push(effectiveCashAccountId);
     if (bank_account_id) affectedAccountIds.push(parseInt(bank_account_id));
 
     const accountBalances = await prisma.customer.findMany({
@@ -212,7 +222,7 @@ export async function POST(request) {
             total_amount: parseFloat(total_amount),
             discount_amount: parseFloat(discount_amount),
             net_amount: netAmount,
-            cash_account_id: cash_account_id ? parseInt(cash_account_id) : null,
+            cash_account_id: effectiveCashAccountId || null,
             cash_amount: parseFloat(cash_amount),
             bank_account_id: bank_account_id ? parseInt(bank_account_id) : null,
             bank_amount: parseFloat(bank_amount),
@@ -242,18 +252,18 @@ export async function POST(request) {
         }
 
         // Cash account entry (if cash payment exists)
-        if (cash_account_id && parseFloat(cash_amount) > 0) {
+        if (effectiveCashAccountId && parseFloat(cash_amount) > 0) {
           if (payment_type === 'RECEIVE') {
             paymentDetails.push({
               payment_id: payment.payment_id,
-              account_id: parseInt(cash_account_id),
+              account_id: effectiveCashAccountId,
               amount: -parseFloat(cash_amount), // Cash out for receive
               description: `Cash payment received`
             });
           } else { // PAY
             paymentDetails.push({
               payment_id: payment.payment_id,
-              account_id: parseInt(cash_account_id),
+              account_id: effectiveCashAccountId,
               amount: -parseFloat(cash_amount), // Cash out for pay
               description: `Cash payment made`
             });
@@ -292,7 +302,7 @@ export async function POST(request) {
         total_amount,
         discount_amount,
         netAmount,
-        cash_account_id,
+        cash_account_id: effectiveCashAccountId || null,
         cash_amount,
         bank_account_id,
         bank_amount,
@@ -406,12 +416,21 @@ export async function PUT(request) {
       return NextResponse.json({ error: 'Payment not found' }, { status: 404 });
     }
 
+    // Resolve effective cash account for PUT (Admin → selected cash account; non-admin linked user → their linked account)
+    const effectiveCashAccountIdPut = parseFloat(cash_amount) > 0
+      ? await resolveEffectiveCashAccountIdForRequest(prisma, {
+          request,
+          userId: validatedCreatedBy,
+          requestedAccountId: cash_account_id,
+        })
+      : (cash_account_id ? parseInt(cash_account_id, 10) : null);
+
     const affectedAccountIds = new Set([
       existing.account_id,
       existing.cash_account_id,
       existing.bank_account_id,
       parseInt(account_id),
-      cash_account_id ? parseInt(cash_account_id) : null,
+      effectiveCashAccountIdPut || null,
       bank_account_id ? parseInt(bank_account_id) : null,
     ].filter(Boolean));
 
@@ -434,7 +453,7 @@ export async function PUT(request) {
           total_amount: parseFloat(total_amount),
           discount_amount: parseFloat(discount_amount),
           net_amount: netAmount,
-          cash_account_id: cash_account_id ? parseInt(cash_account_id) : null,
+          cash_account_id: effectiveCashAccountIdPut || null,
           cash_amount: parseFloat(cash_amount),
           bank_account_id: bank_account_id ? parseInt(bank_account_id) : null,
           bank_amount: parseFloat(bank_amount),
@@ -478,7 +497,7 @@ export async function PUT(request) {
         total_amount,
         discount_amount,
         netAmount,
-        cash_account_id,
+        cash_account_id: effectiveCashAccountIdPut || null,
         cash_amount,
         bank_account_id,
         bank_amount,

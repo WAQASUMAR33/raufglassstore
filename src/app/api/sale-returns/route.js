@@ -5,6 +5,7 @@ import { createLedgerEntry } from '@/lib/ledger-helper';
 import { getNextId } from '@/lib/id-helper';
 import { initBranchScope, resolveUpdatedByUserId } from '@/lib/branch-server';
 import { rejectIfDayClosed } from '@/lib/day-end-guard';
+import { resolveEffectiveCashAccount } from '@/lib/user-cash-account-server';
 
 export const dynamic = 'force-dynamic';
 
@@ -880,6 +881,13 @@ export async function POST(request) {
 
     const validatedUpdatedBy = await resolveUpdatedByUserId(request, updated_by, prisma);
 
+    // Resolve acting user's linked cash account BEFORE transaction (Admin → null → uses Main Cash Account)
+    const userLinkedCashAccount = await resolveEffectiveCashAccount(prisma, {
+      request,
+      userId: validatedUpdatedBy,
+      fallbackCashAccount: null,
+    });
+
     // Ensure sale_return_details.size column exists BEFORE transaction (MySQL ALTER TABLE must run outside tx)
     await ensureSaleReturnDetailSizeColumn(prisma);
 
@@ -1006,6 +1014,10 @@ export async function POST(request) {
 
         // Refund entries - Handle CASH and BANK separately if both exist
         const specialAccounts = await getSpecialAccounts(tx);
+        if (userLinkedCashAccount) {
+          const freshLinkedCash = await tx.customer.findUnique({ where: { cus_id: userLinkedCashAccount.cus_id } });
+          if (freshLinkedCash) specialAccounts.cash = freshLinkedCash;
+        }
 
         console.log('🔄 Refund Processing:', {
           cashRefund,
@@ -1307,6 +1319,13 @@ export async function PUT(request) {
     const validatedUpdatedBy = await resolveUpdatedByUserId(request, updated_by, prisma);
 
     // Ensure sale_return_details.size column exists BEFORE transaction
+    // Resolve acting user's linked cash account BEFORE transaction (Admin → null → uses Main Cash Account)
+    const userLinkedCashAccountPut = await resolveEffectiveCashAccount(prisma, {
+      request,
+      userId: updated_by,
+      fallbackCashAccount: null,
+    });
+
     await ensureSaleReturnDetailSizeColumn(prisma);
 
     const result = await prisma.$transaction(async (tx) => {
@@ -1464,6 +1483,10 @@ export async function PUT(request) {
 
       // Special accounts for refund
       const specialAccounts = await getSpecialAccounts(tx);
+      if (userLinkedCashAccountPut) {
+        const freshLinkedCashPut = await tx.customer.findUnique({ where: { cus_id: userLinkedCashAccountPut.cus_id } });
+        if (freshLinkedCashPut) specialAccounts.cash = freshLinkedCashPut;
+      }
 
       // Ledger Entry 2: Cash Refund
       if (cashRefund > 0) {

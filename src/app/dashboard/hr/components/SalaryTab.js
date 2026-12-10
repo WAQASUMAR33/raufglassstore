@@ -15,6 +15,7 @@ import {
   Download, ReceiptLong, Close, Save as SaveIcon,
 } from '@mui/icons-material';
 import { BRAND, COMPANY } from '@/lib/brand-theme';
+import { getEffectiveCashAccountsList, resolveCashAccountForUser } from '@/lib/user-cash-account';
 import {
   calcTotalPayable, getDaysInMonth, getMonthDayMeta, previewClearancePayroll,
   resolveLedgerBalanceAfterClearance, resolveLedgerBalanceBeforeClearance, resolveMonthAttDedDisplay,
@@ -1196,11 +1197,10 @@ export default function SalaryTab({ view = 'sheet' }) {
     }
   }, [paymentAccounts]);
 
-  const cashAccountsList = useMemo(() => paymentAccounts.filter((account) => {
-    const typeTitle = account.customer_type?.cus_type_title?.toLowerCase() || '';
-    const catTitle = account.customer_category?.cus_cat_title?.toLowerCase() || '';
-    return typeTitle.includes('cash') && catTitle.includes('cash');
-  }), [paymentAccounts]);
+  const cashAccountsList = useMemo(
+    () => getEffectiveCashAccountsList(paymentAccounts),
+    [paymentAccounts]
+  );
 
   const bankAccountsList = useMemo(() => paymentAccounts.filter((account) => {
     const typeTitle = account.customer_type?.cus_type_title?.toLowerCase() || '';
@@ -1411,11 +1411,7 @@ export default function SalaryTab({ view = 'sheet' }) {
 
   async function openClearConfirm(payroll) {
     const accounts = await ensurePaymentAccounts();
-    const defaultCash = accounts.find((acc) => {
-      const typeTitle = acc.customer_type?.cus_type_title?.toLowerCase() || '';
-      const catTitle = acc.customer_category?.cus_cat_title?.toLowerCase() || '';
-      return typeTitle.includes('cash') && catTitle.includes('cash');
-    });
+    const defaultCash = resolveCashAccountForUser(accounts);
     const initialDeductOwed = false;
     const preview = previewClearancePayroll(
       payroll,

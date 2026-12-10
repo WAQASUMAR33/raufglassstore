@@ -6,6 +6,7 @@ import { Plus } from 'lucide-react';
 import DashboardLayout from '../components/dashboard-layout';
 import { branchFetch, isHqPosMode } from '@/lib/branch-client';
 import { isHqUser, BRANCH_ASSIGNABLE_ROLES } from '@/lib/branch-roles';
+import { canLinkCustomerCashAccount, isAdminRoleForCash } from '@/lib/user-cash-account';
 import { 
   canStaffAccessPath,
   SYSTEM_ROLES, 
@@ -38,6 +39,8 @@ import {
 export default function UserManagementPage() {
   const router = useRouter();
   const [users, setUsers] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [linkedAccountSearch, setLinkedAccountSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [allowed, setAllowed] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
@@ -181,6 +184,7 @@ export default function UserManagementPage() {
     role: 'SALESMAN',
     status: 'ACTIVE',
     is_verified: false,
+    linked_cash_account_id: '',
     allowed_modules: rolePermissions['SALESMAN'] || getRoleDefaultModules('SALESMAN')
   });
 
@@ -233,11 +237,26 @@ export default function UserManagementPage() {
 
   const apiFetch = (url, init = {}) => branchFetch(currentUser, url, init);
 
-  // Load users from API
+  // Load users & branch customer accounts from API
   useEffect(() => {
     if (!allowed || !currentUser) return;
     fetchUsers();
+    fetchCustomers();
   }, [allowed, currentUser]);
+
+  const fetchCustomers = async () => {
+    if (!currentUser) return;
+    try {
+      const response = await apiFetch('/api/customers');
+      if (response.ok) {
+        const data = await response.json();
+        const list = Array.isArray(data) ? data : (data.customers || []);
+        setCustomers(list);
+      }
+    } catch (error) {
+      console.error('Error fetching customers for user linking:', error);
+    }
+  };
 
   const fetchUsers = async () => {
     if (!currentUser) return;
@@ -264,6 +283,7 @@ export default function UserManagementPage() {
     setFormData(prev => ({
       ...prev,
       role: newRole,
+      linked_cash_account_id: canLinkCustomerCashAccount(newRole) ? prev.linked_cash_account_id : '',
       allowed_modules: defaultModules
     }));
   };
@@ -310,6 +330,9 @@ export default function UserManagementPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...formData,
+          linked_cash_account_id: canLinkCustomerCashAccount(formData.role) && formData.linked_cash_account_id
+            ? parseInt(formData.linked_cash_account_id, 10)
+            : null,
           allowed_modules: normalizeAllowedModules(formData.allowed_modules),
         }),
       });
@@ -340,6 +363,7 @@ export default function UserManagementPage() {
 
   const resetUserForm = () => {
     setEditingUser(null);
+    setLinkedAccountSearch('');
     const initialRole = 'SALESMAN';
     setFormData({
       full_name: '',
@@ -348,6 +372,7 @@ export default function UserManagementPage() {
       role: initialRole,
       status: 'ACTIVE',
       is_verified: false,
+      linked_cash_account_id: '',
       allowed_modules: rolePermissions[initialRole] || getRoleDefaultModules(initialRole)
     });
   };
@@ -380,6 +405,7 @@ export default function UserManagementPage() {
 
   const handleEditUser = (user) => {
     setEditingUser(user);
+    setLinkedAccountSearch('');
     setAccessSectionFilter('all');
     const userRole = user.role || 'SALESMAN';
     const fallbackModules = rolePermissions[userRole] || getRoleDefaultModules(userRole);
@@ -392,6 +418,7 @@ export default function UserManagementPage() {
       role: userRole,
       status: user.status || 'ACTIVE',
       is_verified: user.is_verified || false,
+      linked_cash_account_id: user.linked_cash_account_id ? String(user.linked_cash_account_id) : '',
       allowed_modules: modulesList.length > 0 ? modulesList : fallbackModules
     });
     setShowUserForm(true);
@@ -406,6 +433,9 @@ export default function UserManagementPage() {
         body: JSON.stringify({
           id: editingUser.user_id,
           ...formData,
+          linked_cash_account_id: canLinkCustomerCashAccount(formData.role) && formData.linked_cash_account_id
+            ? parseInt(formData.linked_cash_account_id, 10)
+            : null,
           allowed_modules: normalizeAllowedModules(formData.allowed_modules),
         }),
       });
@@ -750,6 +780,59 @@ export default function UserManagementPage() {
                       Email verified
                     </label>
                   </div>
+                  {canLinkCustomerCashAccount(formData.role) ? (
+                    <div className="col-span-2">
+                      <label className={UM.label}>
+                        Linked Customer / Cash Account ({getRoleDisplayName(formData.role)})
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                        <input
+                          type="text"
+                          value={linkedAccountSearch}
+                          onChange={(e) => setLinkedAccountSearch(e.target.value)}
+                          placeholder="Search customer…"
+                          className={`${UM.input} sm:col-span-2`}
+                        />
+                        <select
+                          name="linked_cash_account_id"
+                          value={formData.linked_cash_account_id}
+                          onChange={handleFormChange}
+                          className={`${UM.input} sm:col-span-3`}
+                        >
+                          <option value="">-- Main Company Cash Account (Default) --</option>
+                          {customers
+                            .filter((c) => {
+                              if (!linkedAccountSearch.trim()) return true;
+                              const q = linkedAccountSearch.trim().toLowerCase();
+                              return (
+                                String(c.cus_name || '').toLowerCase().includes(q) ||
+                                String(c.cus_phone_no || '').toLowerCase().includes(q) ||
+                                String(c.cus_id).includes(q)
+                              );
+                            })
+                            .map((c) => (
+                              <option key={c.cus_id} value={String(c.cus_id)}>
+                                {c.cus_name}
+                                {c.customer_category?.cus_cat_title ? ` (${c.customer_category.cus_cat_title})` : ''}
+                                {` — Bal: ${parseFloat(c.cus_balance || 0).toLocaleString('en-PK')}`}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                      <p className="text-[11px] text-emerald-700 mt-1">
+                        When this {getRoleDisplayName(formData.role)} logs in, all cash transactions (Sales, Orders, Returns, Purchases, Expenses, Salary &amp; Ledger) will use this linked account instead of the Main Company Cash Account.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="col-span-2 flex items-end pb-1">
+                      <div className="w-full rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] text-blue-800">
+                        <span className="font-bold">Cash Account:</span>{' '}
+                        {isAdminRoleForCash({ role: formData.role })
+                          ? 'Always uses the Main Company Cash Account across all modules.'
+                          : 'Uses the Main Company Cash Account. Switch role to Accountant or Salesman to link a dedicated customer cash account.'}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-4 flex-1 min-h-0 overflow-hidden">

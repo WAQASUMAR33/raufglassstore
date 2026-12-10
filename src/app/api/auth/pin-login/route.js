@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
 import { isHqUser } from '@/lib/branch-roles';
 import { normalizeUserForClient, resolveStaffRole, toDbRole } from '@/lib/user-role';
+import { getUserLinkedCashAccountId } from '@/lib/user-cash-account-server';
 
 export async function POST(request) {
   try {
@@ -102,8 +103,11 @@ export async function POST(request) {
     }
 
     const { pin_code, ...safeUser } = user;
+    const linkedCashAccountId = await getUserLinkedCashAccountId(user.user_id);
     const clientUser = normalizeUserForClient(
-      roleNeedsSync ? { ...safeUser, role: resolvedRole } : safeUser
+      roleNeedsSync
+        ? { ...safeUser, role: resolvedRole, linked_cash_account_id: linkedCashAccountId }
+        : { ...safeUser, linked_cash_account_id: linkedCashAccountId }
     );
     return NextResponse.json({
       user: clientUser,

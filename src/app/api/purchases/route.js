@@ -9,6 +9,7 @@ import {
 } from '@/lib/ledger-helper';
 import { initBranchScope } from '@/lib/branch-server';
 import { rejectIfDayClosed } from '@/lib/day-end-guard';
+import { resolveEffectiveCashAccount } from '@/lib/user-cash-account-server';
 
 // Helper for JSON errors
 function errorResponse(message, status = 400) {
@@ -1324,54 +1325,66 @@ export async function POST(request) {
       return errorResponse('Customer not found', 404);
     }
 
+    // Resolve acting user's linked customer/cash account BEFORE transaction (Admin → null → Main Cash Account)
+    const userLinkedCashAccount = await resolveEffectiveCashAccount(prisma, {
+      request,
+      userId: updated_by,
+      fallbackCashAccount: null,
+    });
+
     // Ensure special accounts exist before transaction
     if (actualPaymentType === 'CASH' && cashPaymentAmount > 0) {
-      // Find Cash Account by category, not by exact name
-      const cashCategory = await prisma.customerCategory.findFirst({
-        where: { cus_cat_title: 'Cash Account' }
-      });
-
-      let cashAccount = null;
-      if (cashCategory) {
-        cashAccount = await prisma.customer.findFirst({
-          where: { cus_category: cashCategory.cus_cat_id }
-        });
-      }
-
-      console.log('🔍 Cash Account search result (pre-transaction):', {
-        found: !!cashAccount,
-        cashAccount: cashAccount ? { id: cashAccount.cus_id, name: cashAccount.cus_name, category: cashCategory?.cus_cat_title } : null,
-        credit_account_id_from_frontend: credit_account_id
-      });
-
-      if (!cashAccount && cashCategory) {
-        // Get the cash type from database
-        const cashType = await prisma.customerType.findFirst({
-          where: { cus_type_title: 'cash' }
+      if (userLinkedCashAccount) {
+        credit_account_id = userLinkedCashAccount.cus_id;
+        console.log('✅ Using Linked User Cash Account ID (pre-transaction):', credit_account_id);
+      } else {
+        // Find Cash Account by category, not by exact name
+        const cashCategory = await prisma.customerCategory.findFirst({
+          where: { cus_cat_title: 'Cash Account' }
         });
 
-        if (cashType) {
-          const nextCusId = await getNextId('customer', 'cus_id');
-          cashAccount = await prisma.customer.create({
-            data: {
-              cus_id: nextCusId,
-              cus_name: 'Cash Account',
-              cus_phone_no: '0000000000',
-              cus_address: 'Main Office',
-              cus_balance: 0,
-              cus_type: cashType.cus_type_id,
-              cus_category: cashCategory.cus_cat_id,
-              city_id: 1, // Default city
-              updated_by: updated_by ? parseInt(updated_by) : null
-            }
+        let cashAccount = null;
+        if (cashCategory) {
+          cashAccount = await prisma.customer.findFirst({
+            where: { cus_category: cashCategory.cus_cat_id }
           });
-          console.log('✅ Created Cash Account (pre-transaction):', cashAccount);
         }
-      }
 
-      if (cashAccount) {
-        credit_account_id = cashAccount.cus_id;
-        console.log('✅ Using Cash Account ID (pre-transaction):', credit_account_id);
+        console.log('🔍 Cash Account search result (pre-transaction):', {
+          found: !!cashAccount,
+          cashAccount: cashAccount ? { id: cashAccount.cus_id, name: cashAccount.cus_name, category: cashCategory?.cus_cat_title } : null,
+          credit_account_id_from_frontend: credit_account_id
+        });
+
+        if (!cashAccount && cashCategory) {
+          // Get the cash type from database
+          const cashType = await prisma.customerType.findFirst({
+            where: { cus_type_title: 'cash' }
+          });
+
+          if (cashType) {
+            const nextCusId = await getNextId('customer', 'cus_id');
+            cashAccount = await prisma.customer.create({
+              data: {
+                cus_id: nextCusId,
+                cus_name: 'Cash Account',
+                cus_phone_no: '0000000000',
+                cus_address: 'Main Office',
+                cus_balance: 0,
+                cus_type: cashType.cus_type_id,
+                cus_category: cashCategory.cus_cat_id,
+                city_id: 1, // Default city
+                updated_by: updated_by ? parseInt(updated_by) : null
+              }
+            });
+            console.log('✅ Created Cash Account (pre-transaction):', cashAccount);
+          }
+        }
+
+        if (cashAccount) {
+          credit_account_id = cashAccount.cus_id;
+          console.log('✅ Using Cash Account ID (pre-transaction):', credit_account_id);
+        }
       }
     }
 
@@ -1708,16 +1721,20 @@ export async function POST(request) {
       }
 
       // 4. Cash Account Entry (if cash payment exists)
-      // Resolve cash account — never use the supplier ID or bank account ID as cash account
-      const defaultCashAccount = (cashPaymentAmount > 0 || safeParseFloat(labour_amount || 0) > 0)
-        ? await findCashAccount(tx)
-        : null;
-      const resolvedCashAccountId = (
-        creditAccountIdInt &&
-        creditAccountIdInt !== cus_id &&
-        creditAccountIdInt !== usedBankAccountId &&
-        creditAccountIdInt !== bankAccountIdInt
-      ) ? creditAccountIdInt : null;
+      // Resolve cash account — linked user account for non-admin linked users, otherwise Main Company Cash Account
+      const defaultCashAccount = userLinkedCashAccount
+        ? { cus_id: userLinkedCashAccount.cus_id, cus_name: userLinkedCashAccount.cus_name }
+        : ((cashPaymentAmount > 0 || safeParseFloat(labour_amount || 0) > 0)
+            ? await findCashAccount(tx)
+            : null);
+      const resolvedCashAccountId = userLinkedCashAccount
+        ? userLinkedCashAccount.cus_id
+        : ((
+            creditAccountIdInt &&
+            creditAccountIdInt !== cus_id &&
+            creditAccountIdInt !== usedBankAccountId &&
+            creditAccountIdInt !== bankAccountIdInt
+          ) ? creditAccountIdInt : null);
       const effectiveCashAccountId = resolvedCashAccountId || defaultCashAccount?.cus_id || null;
 
       if (cashPaymentAmount > 0 && effectiveCashAccountId) {
@@ -1917,22 +1934,25 @@ export async function POST(request) {
       const incityTotal = safeParseFloat(incity_own_labour || 0) + safeParseFloat(incity_own_delivery || 0);
 
       if (incityTotal > 0) {
-        // Resolve Cash Account ALWAYS for Incity charges (Category: "Cash Account", ID: 2551)
-        const cashAcc = await tx.customer.findFirst({
-          where: {
-            OR: [
-              { customer_category: { cus_cat_title: 'Cash Account' } },
-              { cus_name: 'Cash Account' },
-              { customer_category: { cus_cat_title: { contains: 'Cash Account' } } }
-            ],
-            NOT: [
-              { cus_name: { contains: 'Cash Sales' } },
-              { cus_name: { contains: 'cash purchase' } }
-            ]
-          },
-          select: { cus_id: true }
-        });
-        const incityCashAccountId = cashAcc?.cus_id || null;
+        // Resolve Cash Account — linked user cash account if non-admin linked, else Main Cash Account
+        let incityCashAccountId = userLinkedCashAccount?.cus_id || null;
+        if (!incityCashAccountId) {
+          const cashAcc = await tx.customer.findFirst({
+            where: {
+              OR: [
+                { customer_category: { cus_cat_title: 'Cash Account' } },
+                { cus_name: 'Cash Account' },
+                { customer_category: { cus_cat_title: { contains: 'Cash Account' } } }
+              ],
+              NOT: [
+                { cus_name: { contains: 'Cash Sales' } },
+                { cus_name: { contains: 'cash purchase' } }
+              ]
+            },
+            select: { cus_id: true }
+          });
+          incityCashAccountId = cashAcc?.cus_id || null;
+        }
 
         const incityCashAccount = incityCashAccountId
           ? await tx.customer.findUnique({ where: { cus_id: incityCashAccountId }, select: { cus_id: true, cus_name: true } })
@@ -2186,6 +2206,13 @@ export async function PUT(request) {
       return errorResponse('Customer not found', 404);
     }
 
+    // Resolve acting user's linked customer/cash account BEFORE transaction (Admin → null → Main Cash Account)
+    const userLinkedCashAccountPUT = await resolveEffectiveCashAccount(prisma, {
+      request,
+      userId: updated_by,
+      fallbackCashAccount: null,
+    });
+
     const affectedCusIds = new Set();
     const productRateUpdates = [];
     const supplierName = customer.cus_name || 'Supplier';
@@ -2193,6 +2220,7 @@ export async function PUT(request) {
     if (!isPendingPurchase) {
       if (existingPurchase.cus_id) affectedCusIds.add(existingPurchase.cus_id);
       if (existingPurchase.credit_account_id) affectedCusIds.add(existingPurchase.credit_account_id);
+      if (userLinkedCashAccountPUT?.cus_id) affectedCusIds.add(userLinkedCashAccountPUT.cus_id);
 
       collectPutLedgerAccountIds({
         cus_id,
@@ -2385,7 +2413,9 @@ export async function PUT(request) {
 
       let cashAccountPUT = null;
       if (cashPaymentAmt > 0 || loadingLabourAmtPUT > 0 || incityTotalPUT > 0) {
-        cashAccountPUT = await findCashAccount(tx);
+        cashAccountPUT = userLinkedCashAccountPUT
+          ? { cus_id: userLinkedCashAccountPUT.cus_id, cus_name: userLinkedCashAccountPUT.cus_name }
+          : await findCashAccount(tx);
       }
       const incityCashAccountPUT = incityTotalPUT > 0 ? cashAccountPUT : null;
 
@@ -2474,11 +2504,13 @@ export async function PUT(request) {
       }
 
       // 3. Cash Account Entry (if cash was paid)
-      const cashAccIdForEntry = (
-        credit_account_id &&
-        parseInt(credit_account_id, 10) !== parseInt(cus_id, 10) &&
-        parseInt(credit_account_id, 10) !== parseInt(bankAccIdForEntry || 0, 10)
-      ) ? parseInt(credit_account_id, 10) : (cashAccountPUT?.cus_id || null);
+      const cashAccIdForEntry = userLinkedCashAccountPUT
+        ? userLinkedCashAccountPUT.cus_id
+        : ((
+            credit_account_id &&
+            parseInt(credit_account_id, 10) !== parseInt(cus_id, 10) &&
+            parseInt(credit_account_id, 10) !== parseInt(bankAccIdForEntry || 0, 10)
+          ) ? parseInt(credit_account_id, 10) : (cashAccountPUT?.cus_id || null));
 
       if (cashPaymentAmt > 0 && cashAccIdForEntry) {
         const cashOpeningBalance = openingForAccount(cashAccIdForEntry);
