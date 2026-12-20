@@ -9,6 +9,7 @@ import { usePinAuth } from '../../hooks/usePinAuth';
 import BiometricAuthDialog from '../components/BiometricAuthDialog';
 import { openAccountLedgerTab, FINANCE_LEDGER_PATH, notifyLedgerDataChanged } from '@/lib/ledger-tabs';
 import { resolveCashAccountForUser, isUsingLinkedUserCashAccount } from '@/lib/user-cash-account';
+import { handleGridKeyDown, gridNavProps } from '@/lib/grid-keyboard-nav';
 import { BRAND, COMPANY } from '@/lib/brand-theme';
 import {
   PurchaseInvoiceA4Document,
@@ -5184,7 +5185,7 @@ function PurchasesPageContent() {
 
               {/* Product List Table */}
               <Box sx={{ px: 3, pb: 2, borderBottom: 1, borderColor: 'divider' }}>
-                <TableContainer component={Paper} sx={{ border: '1px solid #e9ecef', overflowX: 'auto', overflowY: 'visible' }}>
+                <TableContainer component={Paper} onKeyDown={handleGridKeyDown} sx={{ border: '1px solid #e9ecef', overflowX: 'auto', overflowY: 'visible' }}>
                   <Table size="small">
                     <TableHead>
                       <TableRow sx={{ bgcolor: '#dce6f1', '& th': { bgcolor: '#dce6f1 !important' } }}>
@@ -5228,6 +5229,7 @@ function PurchasesPageContent() {
                                     size="small"
                                     placeholder="Comments..."
                                     value={detail.comments || ''}
+                                    onFocus={(e) => e.target.select()}
                                     onChange={(e) => {
                                       const val = e.target.value;
                                       setFormData(prev => ({
@@ -5237,6 +5239,7 @@ function PurchasesPageContent() {
                                         )
                                       }));
                                     }}
+                                    inputProps={{ ...gridNavProps(index, 'comments') }}
                                     sx={{ minWidth: 120 }}
                                   />
                                 </TableCell>
@@ -5245,6 +5248,7 @@ function PurchasesPageContent() {
                                     type="number"
                                     value={detail.width || ''}
                                     placeholder="W"
+                                    onFocus={(e) => e.target.select()}
                                     onChange={(e) => {
                                       const newW = e.target.value;
                                       setFormData(prev => {
@@ -5263,7 +5267,7 @@ function PurchasesPageContent() {
                                         return { ...prev, purchase_details: recomputeAllPurchaseDetails(baseUpdated, prev) };
                                       });
                                     }}
-                                    inputProps={{ min: 0, step: "any" }}
+                                    inputProps={{ min: 0, step: "any", ...gridNavProps(index, 'width') }}
                                     size="small"
                                     sx={{ width: 65 }}
                                   />
@@ -5273,6 +5277,7 @@ function PurchasesPageContent() {
                                     type="number"
                                     value={detail.height || ''}
                                     placeholder="H"
+                                    onFocus={(e) => e.target.select()}
                                     onChange={(e) => {
                                       const newH = e.target.value;
                                       setFormData(prev => {
@@ -5291,7 +5296,7 @@ function PurchasesPageContent() {
                                         return { ...prev, purchase_details: recomputeAllPurchaseDetails(baseUpdated, prev) };
                                       });
                                     }}
-                                    inputProps={{ min: 0, step: "any" }}
+                                    inputProps={{ min: 0, step: "any", ...gridNavProps(index, 'height') }}
                                     size="small"
                                     sx={{ width: 65 }}
                                   />
@@ -5301,6 +5306,7 @@ function PurchasesPageContent() {
                                     type="number"
                                     value={detail.pcs || ''}
                                     placeholder="1"
+                                    onFocus={(e) => e.target.select()}
                                     onChange={(e) => {
                                       const newPcs = e.target.value;
                                       setFormData(prev => {
@@ -5319,7 +5325,7 @@ function PurchasesPageContent() {
                                         return { ...prev, purchase_details: recomputeAllPurchaseDetails(baseUpdated, prev) };
                                       });
                                     }}
-                                    inputProps={{ min: 1, step: "1" }}
+                                    inputProps={{ min: 1, step: "1", ...gridNavProps(index, 'pcs') }}
                                     size="small"
                                     sx={{ width: 60 }}
                                   />
@@ -5328,6 +5334,7 @@ function PurchasesPageContent() {
                                   <TextField
                                     type="number"
                                     value={detail.qnty}
+                                    onFocus={(e) => e.target.select()}
                                     onChange={(e) => {
                                       const newQuantity = e.target.value;
                                       setFormData(prev => {
@@ -5342,7 +5349,7 @@ function PurchasesPageContent() {
                                         return { ...prev, purchase_details: recomputeAllPurchaseDetails(baseUpdated, prev) };
                                       });
                                     }}
-                                    inputProps={{ min: 0, step: "any" }}
+                                    inputProps={{ min: 0, step: "any", ...gridNavProps(index, 'qnty') }}
                                     size="small"
                                     sx={{ width: 75 }}
                                   />
@@ -5352,6 +5359,7 @@ function PurchasesPageContent() {
                                     type="number"
                                     value={detail.base_rate !== undefined && detail.base_rate !== null ? detail.base_rate : (detail.original_crate || detail.crate || '')}
                                     placeholder="0.00"
+                                    onFocus={(e) => e.target.select()}
                                     onChange={(e) => {
                                       const newBase = e.target.value;
                                       setFormData(prev => {
@@ -5364,7 +5372,7 @@ function PurchasesPageContent() {
                                         };
                                       });
                                     }}
-                                    inputProps={{ min: 0, step: "any" }}
+                                    inputProps={{ min: 0, step: "any", ...gridNavProps(index, 'base_rate') }}
                                     size="small"
                                     sx={{ width: 85 }}
                                   />
@@ -5373,6 +5381,7 @@ function PurchasesPageContent() {
                                   <TextField
                                     type="number"
                                     value={detail.crate || detail.unit_rate || '0'}
+                                    onFocus={(e) => e.target.select()}
                                     onChange={(e) => {
                                       const newCrate = e.target.value;
                                       setFormData(prev => {
@@ -5397,7 +5406,7 @@ function PurchasesPageContent() {
                                         return { ...prev, purchase_details: updatedDetails };
                                       });
                                     }}
-                                    inputProps={{ min: 0, step: "any" }}
+                                    inputProps={{ min: 0, step: "any", ...gridNavProps(index, 'crate') }}
                                     size="small"
                                     sx={{ width: 95 }}
                                   />
@@ -5408,6 +5417,7 @@ function PurchasesPageContent() {
                                       type="number"
                                       placeholder="0.00"
                                       value={detail.temper_amount || ''}
+                                      onFocus={(e) => e.target.select()}
                                       onChange={(e) => {
                                         const newTemp = e.target.value;
                                         const tempNum = parseFloat(newTemp || 0);
@@ -5418,7 +5428,7 @@ function PurchasesPageContent() {
                                           return { ...prev, purchase_details: recomputeAllPurchaseDetails(updatedDetails, prev) };
                                         });
                                       }}
-                                      inputProps={{ min: 0, step: "any" }}
+                                      inputProps={{ min: 0, step: "any", ...gridNavProps(index, 'temper_amount') }}
                                       size="small"
                                       sx={{ width: 78 }}
                                     />
@@ -5447,6 +5457,7 @@ function PurchasesPageContent() {
                                     type="number"
                                     size="small"
                                     value={(detail.cost_rate ?? detail.original_cost_rate ?? product?.pro_cost_price ?? 0).toString()}
+                                    onFocus={(e) => e.target.select()}
                                     onChange={(e) => {
                                       const newCost = e.target.value;
                                       const updatedDetails = formData.purchase_details.map((d, i) =>
@@ -5456,7 +5467,11 @@ function PurchasesPageContent() {
                                     }}
                                     onBlur={(e) => {
                                       const newCostVal = parseFloat(e.target.value || 0);
-                                      setProducts(prev => prev.map(p => p.pro_id === detail.pro_id ? { ...p, pro_cost_price: newCostVal } : p));
+                                      const isTempRow = Number(detail.is_tempered) === 1 || parseFloat(detail.temper_amount || 0) > 0;
+                                      setProducts(prev => prev.map(p => p.pro_id === detail.pro_id
+                                        ? (isTempRow ? { ...p, pro_temp_cost_price: newCostVal } : { ...p, pro_cost_price: newCostVal })
+                                        : p
+                                      ));
                                       const updatedDetails = formData.purchase_details.map((d, i) =>
                                         i === index ? { ...d, original_cost_rate: d.original_cost_rate ?? d.cost_rate } : d
                                       );
@@ -5467,7 +5482,7 @@ function PurchasesPageContent() {
                                         e.currentTarget.blur();
                                       }
                                     }}
-                                    inputProps={{ min: 0, step: "any" }}
+                                    inputProps={{ min: 0, step: "any", ...gridNavProps(index, 'cost_rate') }}
                                     sx={{ width: 95 }}
                                   />
                                 </TableCell>

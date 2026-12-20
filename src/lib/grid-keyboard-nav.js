@@ -15,7 +15,16 @@ const COLUMN_ORDER = [
   'calc_width',
   'calc_height',
   'quantity',
-  'rate'
+  'rate',
+  // Purchase products grid columns
+  'width',
+  'height',
+  'pcs',
+  'qnty',
+  'base_rate',
+  'crate',
+  'temper_amount',
+  'cost_rate'
 ];
 
 /**
