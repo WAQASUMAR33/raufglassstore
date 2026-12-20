@@ -923,12 +923,22 @@ function QuotationsPageContent() {
         const amt = parseFloat(d.total_amount) || (qnty * rate) || 0;
         const prodFormula = getProductFormula(prod, products, formulas);
         const sNo = d.serial_no || d.vehicle_no || (d.size ? d.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) || (index + 1);
+        const isGeneral =
+          d.pro_id === 3 ||
+          prod?.pro_title?.toLowerCase().includes('general product') ||
+          /^(?:General:\s*|\[General:\s*)/i.test(String(d.size || '').trim());
+        const genMatch = String(d.size || '').trim().match(/^(?:General:\s*|\[General:\s*)([^\]\n]+)\]?/i);
+        let title = prod?.pro_title || prod?.pro_name || d.pro_title || 'Unknown Product';
+        if (isGeneral && genMatch) {
+          title = genMatch[1].split(' - ')[0].trim() || title;
+        }
         return {
-          id: d.sale_detail_id || (Date.now() + index),
+          id: d.sale_detail_id || `${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
           serial_no: sNo,
           pro_id: d.pro_id,
-          pro_title: prod?.pro_title || prod?.pro_name || d.pro_title || 'Unknown Product',
-          product: prod || { pro_id: d.pro_id, pro_title: d.pro_title },
+          pro_title: title,
+          is_general: isGeneral,
+          product: prod || { pro_id: d.pro_id, pro_title: title },
           storeid: store?.storeid,
           store_name: store?.store_name,
           quantity: qnty,
@@ -1407,11 +1417,19 @@ function QuotationsPageContent() {
   const updateRowTitle = (rowId, newTitle) => {
     setProductTableData(prev => prev.map(p => {
       if (p.id !== rowId) return p;
+      const addonsSummary = (p.selected_addons || []).length > 0
+        ? ` [Ad-Ons: ${(p.selected_addons || []).map(a => {
+            const name = a.name || a.addon?.name;
+            const rate = parseFloat(a.sale_price || a.addon?.sale_price || a.rate || 0);
+            return rate > 0 ? `${name} @ ${rate}` : name;
+          }).filter(Boolean).join(', ')}]`
+        : '';
+      const commentPart = p.comments ? ` - ${p.comments}` : '';
       return {
         ...p,
         pro_title: newTitle,
         is_general: true,
-        size: `General: ${newTitle}`
+        size: `General: ${newTitle}${addonsSummary}${commentPart}`
       };
     }));
   };
@@ -1419,11 +1437,13 @@ function QuotationsPageContent() {
   const handleAddGeneralItem = () => {
     const store = formSelectedStore || stores.find(s => s.store_name?.toLowerCase().includes('main')) || stores[0];
     const generalProd = products.find(p => p.pro_title?.toLowerCase().includes('general product')) || { pro_id: 3, pro_title: 'General Product' };
+    const existingGenCount = productTableData.filter(p => p.is_general || p.pro_id === 3 || p.pro_title?.toLowerCase().includes('general product')).length;
+    const defaultName = existingGenCount > 0 ? `General Item ${existingGenCount + 1}` : 'General Item';
     const newProduct = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       pro_id: generalProd.pro_id,
-      pro_title: 'General Item',
-      product: generalProd,
+      pro_title: defaultName,
+      product: { ...generalProd, pro_title: defaultName },
       is_general: true,
       storeid: store?.storeid || 1,
       store_name: store?.store_name || 'Main Store',
@@ -1443,12 +1463,12 @@ function QuotationsPageContent() {
       comments: '',
       amount: 0,
       stock: 9999,
-      size: 'General: General Item',
+      size: `General: ${defaultName}`,
       cost_price: 0
     };
-    setProductTableData(prev => [newProduct, ...prev]);
+    setProductTableData(prev => [...prev, newProduct]);
     setActiveRowId(newProduct.id);
-    showSnackbar('General product row added. Enter name and price directly in the grid.', 'success');
+    showSnackbar('General item row added. Enter name and rate directly in the grid.', 'success');
   };
 
   const updateRowComments = (rowId, newComment) => {
@@ -1748,7 +1768,7 @@ function QuotationsPageContent() {
     const netTotal = Number((qty * effectiveRate).toFixed(0));
 
     const newProduct = {
-      id: Date.now(),
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       pro_id: formSelectedProduct.pro_id,
       pro_title: itemTitle,
       product: { ...formSelectedProduct, pro_title: itemTitle },
@@ -3353,11 +3373,29 @@ function QuotationsPageContent() {
               </Box>
 
               {/* Product Table Header with Switch Toolbar */}
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1, px: 0.5 }}>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1, px: 0.5, flexWrap: 'wrap', gap: 1 }}>
                 <Typography variant="subtitle2" sx={{ fontWeight: 800, color: '#1e293b', fontSize: '0.9rem' }}>
                   Quotation Items ({productTableData.length})
                 </Typography>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={handleAddGeneralItem}
+                    sx={{
+                      textTransform: 'none',
+                      fontWeight: 700,
+                      fontSize: '0.75rem',
+                      py: 0.35,
+                      px: 1.25,
+                      borderColor: '#f59e0b',
+                      color: '#b45309',
+                      bgcolor: '#fffbeb',
+                      '&:hover': { bgcolor: '#fef3c7', borderColor: '#d97706' }
+                    }}
+                  >
+                    + General Item
+                  </Button>
                   <FormControlLabel
                     control={
                       <Switch

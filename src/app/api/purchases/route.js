@@ -10,6 +10,8 @@ import {
 import { initBranchScope } from '@/lib/branch-server';
 import { rejectIfDayClosed } from '@/lib/day-end-guard';
 import { resolveEffectiveCashAccount } from '@/lib/user-cash-account-server';
+import { ensureProductTempCostColumn, updateProductTempCostPrice } from '@/lib/product-tempered-cost';
+import { invalidateCache } from '@/lib/server-cache';
 
 // Helper for JSON errors
 function errorResponse(message, status = 400) {
@@ -1388,9 +1390,10 @@ export async function POST(request) {
       }
     }
 
-    // Ensure purchase_details size/rate/is_tempered, purchases.purchase_status, and store_stocks.tempered_stock_quantity columns exist BEFORE entering transaction
+    // Ensure purchase_details size/rate/is_tempered, purchases.purchase_status, products.pro_temp_cost_price, and store_stocks.tempered_stock_quantity columns exist BEFORE entering transaction
     await ensurePurchaseDetailMetaColumns(prisma);
     await ensurePurchaseStatusColumn(prisma);
+    await ensureProductTempCostColumn(prisma);
     await ensureStoreStocksTemperedColumn(prisma);
 
     // Create purchase with details and ledger entries in a transaction
@@ -1521,7 +1524,7 @@ export async function POST(request) {
         });
         await Promise.all(storeStockUpdatePromises);
 
-        // Update product table sale rate (pro_sale_price), cost rate (pro_cost_price), and purchase rate (pro_crate)
+        // Update product table sale rate (pro_sale_price), separate simple cost rate (pro_cost_price) vs tempered cost rate (pro_temp_cost_price), and purchase rate (pro_crate)
         // Skip rate updates for PENDING (Stock-In only) purchases until invoice rates are confirmed in Step 2
         if (!isPendingPurchase) {
           const productUpdatePromises = purchase_details.map(async (detail) => {
@@ -1529,11 +1532,13 @@ export async function POST(request) {
             const saleRate = safeParseFloat(detail.unit_rate || detail.sale_rate || detail.pro_sale_price || detail.rate, 0);
             const costRate = safeParseFloat(detail.cost_rate || detail.original_cost_rate, 0);
             const purchaseRate = safeParseFloat(detail.crate != null && detail.crate !== '' ? detail.crate : 0, 0);
+            const isTempered = resolvePurchaseDetailIsTempered(detail) === 1;
 
             if (proId > 0) {
               const updateData = {};
               if (saleRate > 0) updateData.pro_sale_price = Number(saleRate.toFixed(2));
-              if (costRate > 0) updateData.pro_cost_price = Number(costRate.toFixed(2));
+              // Keep Simple cost rate (pro_cost_price) and Tempered cost rate (pro_temp_cost_price) completely separate!
+              if (costRate > 0 && !isTempered) updateData.pro_cost_price = Number(costRate.toFixed(2));
               if (purchaseRate > 0) updateData.pro_crate = Number(purchaseRate.toFixed(2));
 
               if (Object.keys(updateData).length > 0) {
@@ -1543,9 +1548,14 @@ export async function POST(request) {
                 });
                 console.log(`🏷️ Updated product ${proId} rates in DB:`, updateData);
               }
+              if (costRate > 0 && isTempered) {
+                await updateProductTempCostPrice(tx, proId, costRate);
+                console.log(`🏷️ Updated product ${proId} tempered cost rate in DB: ${Number(costRate.toFixed(2))}`);
+              }
             }
           });
           await Promise.all(productUpdatePromises);
+          invalidateCache('products');
         }
       }
 
@@ -2109,9 +2119,10 @@ export async function PUT(request) {
       created_at: body_created_at = null
     } = body;
 
-    // Ensure purchase_details size/rate/is_tempered, purchases.purchase_status, and store_stocks.tempered_stock_quantity columns exist BEFORE entering transaction
+    // Ensure purchase_details size/rate/is_tempered, purchases.purchase_status, products.pro_temp_cost_price, and store_stocks.tempered_stock_quantity columns exist BEFORE entering transaction
     await ensurePurchaseDetailMetaColumns(prisma);
     await ensurePurchaseStatusColumn(prisma);
+    await ensureProductTempCostColumn(prisma);
     await ensureStoreStocksTemperedColumn(prisma);
 
     const existingPurchaseStatus = id ? await getPurchaseStatus(prisma, id) : 'CONFIRMED';
@@ -2351,14 +2362,16 @@ export async function PUT(request) {
             const saleRate = safeParseFloat(detail.unit_rate || detail.sale_rate || detail.pro_sale_price || detail.rate, 0);
             const costRate = safeParseFloat(detail.cost_rate || detail.original_cost_rate, 0);
             const purchaseRate = safeParseFloat(detail.crate != null && detail.crate !== '' ? detail.crate : 0, 0);
+            const isTempered = resolvePurchaseDetailIsTempered(detail) === 1;
 
             if (proId > 0) {
               const updateData = {};
               if (saleRate > 0) updateData.pro_sale_price = Number(saleRate.toFixed(2));
-              if (costRate > 0) updateData.pro_cost_price = Number(costRate.toFixed(2));
+              if (costRate > 0 && !isTempered) updateData.pro_cost_price = Number(costRate.toFixed(2));
               if (purchaseRate > 0) updateData.pro_crate = Number(purchaseRate.toFixed(2));
-              if (Object.keys(updateData).length > 0) {
-                productRateUpdates.push({ proId, updateData });
+              const tempCostRate = (costRate > 0 && isTempered) ? Number(costRate.toFixed(2)) : null;
+              if (Object.keys(updateData).length > 0 || tempCostRate != null) {
+                productRateUpdates.push({ proId, updateData, tempCostRate });
               }
             }
           }
@@ -2729,13 +2742,19 @@ export async function PUT(request) {
     }
 
     void (async () => {
-      for (const { proId, updateData } of productRateUpdates) {
+      for (const { proId, updateData, tempCostRate } of productRateUpdates) {
         try {
-          await prisma.product.update({ where: { pro_id: proId }, data: updateData });
+          if (updateData && Object.keys(updateData).length > 0) {
+            await prisma.product.update({ where: { pro_id: proId }, data: updateData });
+          }
+          if (tempCostRate != null && tempCostRate > 0) {
+            await updateProductTempCostPrice(prisma, proId, tempCostRate);
+          }
         } catch (err) {
           console.warn(`Failed to update product ${proId} rates after purchase PUT:`, err.message);
         }
       }
+      if (productRateUpdates.length > 0) invalidateCache('products');
     })();
 
     const resolvedBankId =

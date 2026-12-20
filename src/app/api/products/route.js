@@ -5,6 +5,7 @@ import { updateStoreStock } from '@/lib/storeStock';
 import { resolveBranchId, mergeBranchWhere, withBranchData } from '@/lib/branch-server';
 import { initBranchScope } from '@/lib/branch-server';
 import { withCache, invalidateCache, cachedJsonResponse } from '@/lib/server-cache';
+import { attachTempCostToProducts } from '@/lib/product-tempered-cost';
 
 // Helper for JSON errors
 function errorResponse(message, status = 400) {
@@ -62,7 +63,8 @@ export async function GET(request) {
       });
 
       if (!product) return errorResponse('Product not found', 404);
-      return NextResponse.json(product);
+      const enrichedProduct = await attachTempCostToProducts(prisma, product);
+      return NextResponse.json(enrichedProduct);
     }
 
     // Build where clause for filtering
@@ -108,11 +110,12 @@ export async function GET(request) {
 
       try {
         const products = await withCache(cacheKey, 30, async () => {
-          return prisma.product.findMany({
+          const rows = await prisma.product.findMany({
             where: whereClause,
             select: dropdownSelect,
             orderBy: { created_at: 'desc' }
           });
+          return attachTempCostToProducts(prisma, rows);
         });
         return cachedJsonResponse(products, 200, 15);
       } catch (dropdownErr) {
@@ -190,7 +193,8 @@ export async function GET(request) {
         orderBy: { created_at: 'desc' },
       });
 
-      return NextResponse.json(products);
+      const enrichedProducts = await attachTempCostToProducts(prisma, products);
+      return NextResponse.json(enrichedProducts);
     } catch (includeError) {
       console.error('❌ Error with include:', includeError);
       // Fallback to simple query

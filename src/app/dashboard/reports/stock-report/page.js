@@ -30,6 +30,7 @@ export default function StockReport() {
   // Filters
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedStore, setSelectedStore] = useState('');
+  const [stockTypeFilter, setStockTypeFilter] = useState('all'); // 'all' | 'simple' | 'tempered'
   const [searchQuery, setSearchQuery] = useState('');
 
   // Active tab
@@ -127,6 +128,70 @@ export default function StockReport() {
   const getTotalQty = (product) =>
     getTotalSimpleQty(product) + getTotalTemperedQty(product);
 
+  const getCostRateForType = (product, isTempered) => {
+    const simpleCost = parseFloat(product?.pro_cost_price || 0) || 0;
+    if (isTempered) {
+      const tempCost = parseFloat(product?.pro_temp_cost_price || 0) || 0;
+      return tempCost > 0 ? tempCost : simpleCost;
+    }
+    return simpleCost;
+  };
+
+  /**
+   * Expand base (product × store) entries into separate Simple and Tempered rows
+   * so each stock type displays its own quantity, cost rate, and valuation.
+   */
+  const expandSimpleAndTemperedRows = (baseRows, { includeZeroWhenAllEmpty = false } = {}) => {
+    const out = [];
+    for (const r of baseRows) {
+      const sq = r.simpleQty ?? 0;
+      const tq = r.temperedQty ?? 0;
+      const simpleCost = getCostRateForType(r.product, false);
+      const tempCost = getCostRateForType(r.product, true);
+
+      const wantSimple = stockTypeFilter === 'all' || stockTypeFilter === 'simple';
+      const wantTempered = stockTypeFilter === 'all' || stockTypeFilter === 'tempered';
+
+      let pushed = false;
+      if (wantSimple && (sq !== 0 || (tq === 0 && includeZeroWhenAllEmpty))) {
+        out.push({
+          ...r,
+          key: `${r.key}-simple`,
+          stockType: 'SIMPLE',
+          isTempered: false,
+          qty: sq,
+          costRate: simpleCost,
+          lineValue: Number((sq * simpleCost).toFixed(2)),
+        });
+        pushed = true;
+      }
+      if (wantTempered && tq !== 0) {
+        out.push({
+          ...r,
+          key: `${r.key}-temp`,
+          stockType: 'TEMPERED',
+          isTempered: true,
+          qty: tq,
+          costRate: tempCost,
+          lineValue: Number((tq * tempCost).toFixed(2)),
+        });
+        pushed = true;
+      }
+      if (!pushed && includeZeroWhenAllEmpty && stockTypeFilter === 'tempered' && sq === 0 && tq === 0) {
+        out.push({
+          ...r,
+          key: `${r.key}-temp-zero`,
+          stockType: 'TEMPERED',
+          isTempered: true,
+          qty: 0,
+          costRate: tempCost,
+          lineValue: 0,
+        });
+      }
+    }
+    return out;
+  };
+
   const isLowStock = (product, storeId = null) => {
     const threshold = product.low_stock_quantity ?? 10;
     const qty = storeId ? getStoreQty(product, storeId) : getTotalQty(product);
@@ -174,7 +239,13 @@ export default function StockReport() {
       const totalSimpleQty = storeProducts.reduce((s, p) => s + p._storeSimpleQty, 0);
       const totalTemperedQty = storeProducts.reduce((s, p) => s + p._storeTemperedQty, 0);
       const totalQty = storeProducts.reduce((s, p) => s + p._storeQty, 0);
-      const totalValue = storeProducts.reduce((s, p) => s + p._storeQty * parseFloat(p.pro_cost_price || 0), 0);
+      const totalValue = storeProducts.reduce(
+        (s, p) =>
+          s +
+          p._storeSimpleQty * getCostRateForType(p, false) +
+          p._storeTemperedQty * getCostRateForType(p, true),
+        0
+      );
       return { store, products: storeProducts, totalSimpleQty, totalTemperedQty, totalQty, totalValue };
     }).filter(g => g.products.length > 0);
   };
@@ -226,11 +297,22 @@ export default function StockReport() {
   const getSummary = () => {
     if (!reportData) return null;
     const products = applyBaseFilters(reportData.products);
-    const getQty = (p) => selectedStore ? getStoreQty(p, selectedStore) : getTotalQty(p);
+    const getSimple = (p) => selectedStore ? getStoreSimpleQty(p, selectedStore) : getTotalSimpleQty(p);
+    const getTemp = (p) => selectedStore ? getStoreTemperedQty(p, selectedStore) : getTotalTemperedQty(p);
+    const simpleQty = products.reduce((s, p) => s + getSimple(p), 0);
+    const temperedQty = products.reduce((s, p) => s + getTemp(p), 0);
+    const simpleValue = products.reduce((s, p) => s + getSimple(p) * getCostRateForType(p, false), 0);
+    const temperedValue = products.reduce((s, p) => s + getTemp(p) * getCostRateForType(p, true), 0);
+    const displayQty = stockTypeFilter === 'simple' ? simpleQty : stockTypeFilter === 'tempered' ? temperedQty : (simpleQty + temperedQty);
+    const displayValue = stockTypeFilter === 'simple' ? simpleValue : stockTypeFilter === 'tempered' ? temperedValue : (simpleValue + temperedValue);
     return {
       total: products.length,
-      totalQty: products.reduce((s, p) => s + getQty(p), 0),
-      totalValue: products.reduce((s, p) => s + getQty(p) * parseFloat(p.pro_cost_price || 0), 0),
+      simpleQty,
+      temperedQty,
+      simpleValue,
+      temperedValue,
+      totalQty: displayQty,
+      totalValue: displayValue,
       lowStock: products.filter(p => isLowStock(p, selectedStore || null)).length,
       outOfStock: products.filter(p => isOutOfStock(p, selectedStore || null)).length,
     };
@@ -331,13 +413,15 @@ export default function StockReport() {
       if (s1 !== 0) return s1;
       const c1 = cat(a.product).localeCompare(cat(b.product), undefined, { sensitivity: 'base' });
       if (c1 !== 0) return c1;
-      return (a.product.pro_title || '').localeCompare(b.product.pro_title || '', undefined, { sensitivity: 'base' });
+      const t1 = (a.product.pro_title || '').localeCompare(b.product.pro_title || '', undefined, { sensitivity: 'base' });
+      if (t1 !== 0) return t1;
+      return (a.isTempered ? 1 : 0) - (b.isTempered ? 1 : 0);
     });
   };
 
   const getStoreWiseCombinedRows = () => {
     const groups = getStoreWiseData();
-    return groups.flatMap(({ store, products }) =>
+    const base = groups.flatMap(({ store, products }) =>
       products.map(p => ({
         key: `sw-${p.pro_id}-s${store.storeid}`,
         product: p,
@@ -348,6 +432,7 @@ export default function StockReport() {
         qty: p._storeQty,
       }))
     );
+    return expandSimpleAndTemperedRows(base, { includeZeroWhenAllEmpty: false });
   };
 
   const sortStoreWiseRows = (rows) => {
@@ -357,7 +442,9 @@ export default function StockReport() {
       if (n !== 0) return n;
       const c1 = cat(a.product).localeCompare(cat(b.product), undefined, { sensitivity: 'base' });
       if (c1 !== 0) return c1;
-      return (a.product.pro_title || '').localeCompare(b.product.pro_title || '', undefined, { sensitivity: 'base' });
+      const t1 = (a.product.pro_title || '').localeCompare(b.product.pro_title || '', undefined, { sensitivity: 'base' });
+      if (t1 !== 0) return t1;
+      return (a.isTempered ? 1 : 0) - (b.isTempered ? 1 : 0);
     });
   };
 
@@ -366,22 +453,26 @@ export default function StockReport() {
   const handleExport = () => {
     if (!reportData) return;
     const products = getAllStockData();
-    const rawRows = sortCombinedAllStockRows(getCombinedAllStockRows(products));
+    const rawRows = sortCombinedAllStockRows(
+      expandSimpleAndTemperedRows(getCombinedAllStockRows(products), { includeZeroWhenAllEmpty: true })
+    );
     let csv = 'Zain Traders Mandi Bahauddin\n';
     csv += 'Address: Phalia Road , Near Aljannat Petrol pump M.B.Din.\n';
     csv += 'Phone: 0302-2133218, 0347-7743218\n\n';
-    csv += 'STOCK REPORT (combined by store)\n';
+    csv += 'STOCK REPORT (Simple & Tempered Separate)\n';
     csv += `Generated: ${new Date().toLocaleDateString('en-GB')}\n\n`;
-    csv += 'S.No,Store,Category,Item Name,Unit,Qty,Base Rate,Sale Rate,Cost Rate,Line Value,Low Stock Threshold,Status\n';
+    csv += 'S.No,Store,Category,Item Name,Stock Type,Unit,Qty,Base Rate,Sale Rate,Cost Rate,Line Value,Low Stock Threshold,Status\n';
     rawRows.forEach((row, i) => {
       const p = row.product;
       const qty = row.qty;
-      const val = qty * parseFloat(p.pro_cost_price || 0);
+      const costRate = row.costRate ?? getCostRateForType(p, row.isTempered);
+      const val = row.lineValue ?? (qty * costRate);
       const threshold = p.low_stock_quantity ?? 10;
       const status = qty === 0 ? 'Out of Stock' : qty <= threshold ? 'Low Stock' : 'In Stock';
       const storeEsc = (row.storeName || '').replace(/"/g, '""');
       const titleEsc = (p.pro_title || '').replace(/"/g, '""');
-      csv += `${i + 1},"${storeEsc}",${p.category?.cat_name || ''},"${titleEsc}",${p.pro_unit || ''},${formatQty(qty)},${formatCurrency(p.pro_baser_price)},${formatCurrency(p.pro_sale_price)},${formatCurrency(p.pro_cost_price)},${formatCurrency(val)},${threshold},${status}\n`;
+      const typeLabel = row.isTempered ? 'Tempered' : 'Simple';
+      csv += `${i + 1},"${storeEsc}",${p.category?.cat_name || ''},"${titleEsc}",${typeLabel},${p.pro_unit || ''},${formatQty(qty)},${formatCurrency(p.pro_baser_price)},${formatCurrency(p.pro_sale_price)},${formatCurrency(costRate)},${formatCurrency(val)},${threshold},${status}\n`;
     });
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = window.URL.createObjectURL(blob);
@@ -404,6 +495,9 @@ export default function StockReport() {
     if (selectedStore) {
       const s = stores.find(x => x.storeid === parseInt(selectedStore));
       if (s) lines.push(`Store: ${s.store_name}`);
+    }
+    if (stockTypeFilter !== 'all') {
+      lines.push(`Stock Type: ${stockTypeFilter === 'tempered' ? 'Tempered Only' : 'Simple Only'}`);
     }
     if (searchQuery) lines.push(`Search: "${searchQuery}"`);
     return lines;
@@ -446,9 +540,11 @@ export default function StockReport() {
     doc.text('Summary', 30, startY);
     autoTable(doc, {
       startY: startY + 4,
-      head: [['Total Items', 'Total Qty', 'Stock Value (Rs.)', 'Low Stock', 'Out of Stock']],
+      head: [['Total Items', 'Simple Qty', 'Tempered Qty', 'Total Qty', 'Stock Value (Rs.)', 'Low Stock', 'Out of Stock']],
       body: [[
         formatNumber(summary.total),
+        formatQty(summary.simpleQty),
+        formatQty(summary.temperedQty),
         formatQty(summary.totalQty),
         formatCurrency(summary.totalValue),
         String(summary.lowStock),
@@ -465,35 +561,39 @@ export default function StockReport() {
     const { doc, startY } = startPdf();
 
     if (activeTab === 'all') {
-      const rawRows = sortCombinedAllStockRows(getCombinedAllStockRows(getAllStockData()));
+      const rawRows = sortCombinedAllStockRows(
+        expandSimpleAndTemperedRows(getCombinedAllStockRows(getAllStockData()), { includeZeroWhenAllEmpty: true })
+      );
       const body = rawRows.map((row, i) => {
         const p = row.product;
         const qty = row.qty;
+        const costRate = row.costRate ?? getCostRateForType(p, row.isTempered);
         const threshold = p.low_stock_quantity ?? 10;
         const status = qty < 0 ? 'Negative' : qty === 0 ? 'Out of Stock' : qty <= threshold ? 'Low Stock' : 'In Stock';
-        const value = qty * parseFloat(p.pro_cost_price || 0);
+        const value = row.lineValue ?? (qty * costRate);
         return [
           String(i + 1),
           p.category?.cat_name || '-',
           p.pro_title || '-',
+          row.isTempered ? 'Tempered' : 'Simple',
           p.pro_unit || '-',
           row.storeName || '—',
           formatQty(qty),
           formatCurrency(p.pro_baser_price),
           formatCurrency(p.pro_sale_price),
-          formatCurrency(p.pro_cost_price),
+          formatCurrency(costRate),
           formatCurrency(value),
           status,
         ];
       });
       const totalQty = rawRows.reduce((s, r) => s + r.qty, 0);
-      const totalValue = rawRows.reduce((s, r) => s + r.qty * parseFloat(r.product.pro_cost_price || 0), 0);
+      const totalValue = rawRows.reduce((s, r) => s + (r.lineValue ?? 0), 0);
       autoTable(doc, {
         startY,
-        head: [['S#', 'Category', 'Item Name', 'Unit', 'Store', 'Qty', 'Base Rate', 'Sale Rate', 'Cost Rate', 'Value', 'Status']],
-        body: body.length ? body : [[{ content: 'No products match the current filters.', colSpan: 11, styles: { halign: 'center' } }]],
+        head: [['S#', 'Category', 'Item Name', 'Type', 'Unit', 'Store', 'Qty', 'Base Rate', 'Sale Rate', 'Cost Rate', 'Value', 'Status']],
+        body: body.length ? body : [[{ content: 'No products match the current filters.', colSpan: 12, styles: { halign: 'center' } }]],
         foot: body.length ? [[
-          { content: 'Grand Total', colSpan: 5, styles: { halign: 'right', fontStyle: 'bold' } },
+          { content: 'Grand Total', colSpan: 6, styles: { halign: 'right', fontStyle: 'bold' } },
           { content: formatQty(totalQty), styles: { halign: 'right', fontStyle: 'bold' } },
           '',
           '',
@@ -508,14 +608,15 @@ export default function StockReport() {
         styles: { cellPadding: 3, overflow: 'linebreak' },
         columnStyles: {
           0: { halign: 'center', cellWidth: 22 },
-          3: { halign: 'center', cellWidth: 30 },
-          4: { halign: 'left', cellWidth: 70 },
-          5: { halign: 'right', cellWidth: 35 },
-          6: { halign: 'right', cellWidth: 45 },
-          7: { halign: 'right', cellWidth: 45 },
-          8: { halign: 'right', cellWidth: 45 },
-          9: { halign: 'right', cellWidth: 50 },
-          10: { halign: 'center', cellWidth: 45 },
+          3: { halign: 'center', cellWidth: 46 },
+          4: { halign: 'center', cellWidth: 28 },
+          5: { halign: 'left', cellWidth: 66 },
+          6: { halign: 'right', cellWidth: 35 },
+          7: { halign: 'right', cellWidth: 44 },
+          8: { halign: 'right', cellWidth: 44 },
+          9: { halign: 'right', cellWidth: 44 },
+          10: { halign: 'right', cellWidth: 50 },
+          11: { halign: 'center', cellWidth: 45 },
         },
       });
     } else if (activeTab === 'store-wise') {
@@ -526,31 +627,33 @@ export default function StockReport() {
         const body = rawRows.map((row, i) => {
           const p = row.product;
           const qty = row.qty;
+          const costRate = row.costRate ?? getCostRateForType(p, row.isTempered);
           const threshold = p.low_stock_quantity ?? 10;
           const status = qty < 0 ? 'Negative' : qty === 0 ? 'Out of Stock' : qty <= threshold ? 'Low Stock' : 'In Stock';
-          const value = qty * parseFloat(p.pro_cost_price || 0);
+          const value = row.lineValue ?? (qty * costRate);
           return [
             String(i + 1),
             p.category?.cat_name || '-',
             p.pro_title || '-',
+            row.isTempered ? 'Tempered' : 'Simple',
             p.pro_unit || '-',
             row.storeName || '—',
             formatQty(qty),
             formatCurrency(p.pro_baser_price),
             formatCurrency(p.pro_sale_price),
-            formatCurrency(p.pro_cost_price),
+            formatCurrency(costRate),
             formatCurrency(value),
             status,
           ];
         });
         const totalQty = rawRows.reduce((s, r) => s + r.qty, 0);
-        const totalValue = rawRows.reduce((s, r) => s + r.qty * parseFloat(r.product.pro_cost_price || 0), 0);
+        const totalValue = rawRows.reduce((s, r) => s + (r.lineValue ?? 0), 0);
         autoTable(doc, {
           startY,
-          head: [['S#', 'Category', 'Item Name', 'Unit', 'Store', 'Qty', 'Base Rate', 'Sale Rate', 'Cost Rate', 'Value', 'Status']],
+          head: [['S#', 'Category', 'Item Name', 'Type', 'Unit', 'Store', 'Qty', 'Base Rate', 'Sale Rate', 'Cost Rate', 'Value', 'Status']],
           body,
           foot: [[
-            { content: 'Grand Total', colSpan: 5, styles: { halign: 'right', fontStyle: 'bold' } },
+            { content: 'Grand Total', colSpan: 6, styles: { halign: 'right', fontStyle: 'bold' } },
             { content: formatQty(totalQty), styles: { halign: 'right', fontStyle: 'bold' } },
             '',
             '',
@@ -565,14 +668,15 @@ export default function StockReport() {
           styles: { cellPadding: 3, overflow: 'linebreak' },
           columnStyles: {
             0: { halign: 'center', cellWidth: 22 },
-            3: { halign: 'center', cellWidth: 30 },
-            4: { halign: 'left', cellWidth: 70 },
-            5: { halign: 'right', cellWidth: 35 },
-            6: { halign: 'right', cellWidth: 45 },
-            7: { halign: 'right', cellWidth: 45 },
-            8: { halign: 'right', cellWidth: 45 },
-            9: { halign: 'right', cellWidth: 50 },
-            10: { halign: 'center', cellWidth: 45 },
+            3: { halign: 'center', cellWidth: 46 },
+            4: { halign: 'center', cellWidth: 28 },
+            5: { halign: 'left', cellWidth: 66 },
+            6: { halign: 'right', cellWidth: 35 },
+            7: { halign: 'right', cellWidth: 44 },
+            8: { halign: 'right', cellWidth: 44 },
+            9: { halign: 'right', cellWidth: 44 },
+            10: { halign: 'right', cellWidth: 50 },
+            11: { halign: 'center', cellWidth: 45 },
           },
         });
       }
@@ -777,24 +881,44 @@ export default function StockReport() {
     return <span className="px-2 py-0.5 rounded text-xs font-bold bg-green-100 text-green-700">In Stock</span>;
   };
 
+  const renderStockTypeBadge = (isTempered) => (
+    isTempered ? (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800 border border-sky-300">
+        Tempered
+      </span>
+    ) : (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-300">
+        Simple
+      </span>
+    )
+  );
+
   // ─── Table: All Stock ──────────────────────────────────────────────────────
 
   const renderAllStock = () => {
     const products = getAllStockData();
-    const rawRows = sortCombinedAllStockRows(getCombinedAllStockRows(products));
-    const grandTotalSimple = rawRows.reduce((s, r) => s + (r.simpleQty ?? 0), 0);
-    const grandTotalTempered = rawRows.reduce((s, r) => s + (r.temperedQty ?? 0), 0);
+    const rawRows = sortCombinedAllStockRows(
+      expandSimpleAndTemperedRows(getCombinedAllStockRows(products), { includeZeroWhenAllEmpty: true })
+    );
+    const grandTotalSimple = rawRows.filter(r => !r.isTempered).reduce((s, r) => s + r.qty, 0);
+    const grandTotalTempered = rawRows.filter(r => r.isTempered).reduce((s, r) => s + r.qty, 0);
     const grandTotalQty = rawRows.reduce((s, r) => s + r.qty, 0);
-    const grandTotalValue = rawRows.reduce((s, r) => s + r.qty * parseFloat(r.product.pro_cost_price || 0), 0);
+    const grandTotalValue = rawRows.reduce((s, r) => s + (r.lineValue ?? 0), 0);
     const filterLabel = selectedStore
       ? stores.find(s => s.storeid === parseInt(String(selectedStore), 10))?.store_name
       : null;
 
     return (
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 text-xs text-slate-600 print:hidden">
-          <strong>Combined by store</strong> — one row per item and location showing <strong>Simple Stock</strong>, <strong>Tempered Stock</strong>, and <strong>Total Stock</strong>
-          {filterLabel ? <span> (filter: <strong>{filterLabel}</strong>)</span> : null}.
+        <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2 print:hidden">
+          <div>
+            <strong>Separate Simple &amp; Tempered Stock</strong> — each product&apos;s <strong>Simple</strong> and <strong>Tempered</strong> quantities are listed on separate rows with their own cost rate and valuation
+            {filterLabel ? <span> (store: <strong>{filterLabel}</strong>)</span> : null}.
+          </div>
+          <div className="flex gap-3 font-semibold">
+            <span className="text-slate-700">Simple: {formatQty(grandTotalSimple)}</span>
+            <span className="text-sky-700">Tempered: {formatQty(grandTotalTempered)}</span>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm min-w-[980px]">
@@ -802,50 +926,55 @@ export default function StockReport() {
               <tr className="bg-slate-800 text-white">
                 <th className="px-2 py-2.5 text-left text-xs font-bold uppercase border-r border-slate-600 w-9">S#</th>
                 <th className="px-2 py-2.5 text-left text-xs font-bold uppercase border-r border-slate-600 min-w-[88px]">Category</th>
-                <th className="px-2 py-2.5 text-left text-xs font-bold uppercase border-r border-slate-600 min-w-[120px]">Item</th>
+                <th className="px-2 py-2.5 text-left text-xs font-bold uppercase border-r border-slate-600 min-w-[140px]">Item</th>
+                <th className="px-2 py-2.5 text-center text-xs font-bold uppercase border-r border-slate-600 w-24">Stock Type</th>
                 <th className="px-2 py-2.5 text-center text-xs font-bold uppercase border-r border-slate-600 w-12">Unit</th>
                 <th className="px-2 py-2.5 text-left text-xs font-bold uppercase border-r border-slate-600 min-w-[100px]">Store</th>
-                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Simple</th>
-                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24 text-sky-300">Tempered</th>
-                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Total</th>
+                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Qty</th>
                 <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Base Rate</th>
                 <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Sale Rate</th>
-                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Cost</th>
-                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Value</th>
-                <th className="px-2 py-2.5 text-center text-xs font-bold uppercase w-20">Status</th>
+                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-24">Cost Rate</th>
+                <th className="px-2 py-2.5 text-right text-xs font-bold uppercase border-r border-slate-600 w-28">Value</th>
+                <th className="px-2 py-2.5 text-center text-xs font-bold uppercase w-24">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {rawRows.length === 0 ? (
-                <tr><td colSpan={13} className="py-10 text-center text-slate-400">No products found</td></tr>
+                <tr><td colSpan={12} className="py-10 text-center text-slate-400">No products found</td></tr>
               ) : rawRows.map((row, i) => {
                 const p = row.product;
-                const sq = row.simpleQty ?? 0;
-                const tq = row.temperedQty ?? 0;
                 const q = row.qty;
+                const costRate = row.costRate ?? getCostRateForType(p, row.isTempered);
+                const val = row.lineValue ?? (q * costRate);
+                const threshold = p.low_stock_quantity ?? 10;
+                const rowStatus = q < 0
+                  ? <span className="px-2 py-0.5 rounded text-xs font-bold bg-red-200 text-red-800">Negative</span>
+                  : q === 0
+                    ? <span className="px-2 py-0.5 rounded text-xs font-bold bg-red-100 text-red-700">Out of Stock</span>
+                    : q <= threshold
+                      ? <span className="px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-700">Low Stock</span>
+                      : <span className="px-2 py-0.5 rounded text-xs font-bold bg-green-100 text-green-700">In Stock</span>;
+                const bg = row.isTempered
+                  ? (q <= 0 ? 'bg-red-50' : 'bg-sky-50/40')
+                  : (q < 0 ? 'bg-red-100' : q === 0 ? 'bg-red-50' : q <= threshold ? 'bg-amber-50' : (i % 2 === 0 ? 'bg-white' : 'bg-slate-50'));
                 return (
-                  <tr key={row.key} className={`${rowBg(p, row.storeId, i)} hover:brightness-95 transition-all`}>
+                  <tr key={row.key} className={`${bg} hover:brightness-95 transition-all`}>
                     <td className="px-2 py-2 text-slate-500 border-r border-slate-100 text-xs">{i + 1}</td>
                     <td className="px-2 py-2 text-slate-600 border-r border-slate-100 text-xs max-w-[100px] truncate">{p.category?.cat_name}</td>
                     <td className="px-2 py-2 font-semibold text-slate-900 border-r border-slate-100 text-xs max-w-[220px]">{p.pro_title}</td>
+                    <td className="px-2 py-2 text-center border-r border-slate-100 text-xs">{renderStockTypeBadge(row.isTempered)}</td>
                     <td className="px-2 py-2 text-center text-slate-600 border-r border-slate-100 text-xs">{p.pro_unit || '—'}</td>
                     <td className="px-2 py-2 text-slate-700 border-r border-slate-100 text-xs font-medium max-w-[140px] truncate" title={row.storeName || ''}>
                       {row.storeName}
                     </td>
-                    <td className="px-2 py-2 text-right font-semibold text-slate-700 border-r border-slate-100 tabular-nums text-xs">
-                      {formatQty(sq)}
-                    </td>
-                    <td className={`px-2 py-2 text-right font-bold border-r border-slate-100 tabular-nums text-xs ${tq > 0 ? 'text-sky-700' : 'text-slate-400'}`}>
-                      {formatQty(tq)}
-                    </td>
-                    <td className={`px-2 py-2 text-right font-bold border-r border-slate-100 tabular-nums text-xs ${q <= 0 ? 'text-red-600' : q <= (p.low_stock_quantity ?? 10) ? 'text-amber-600' : 'text-slate-900'}`}>
+                    <td className={`px-2 py-2 text-right font-bold border-r border-slate-100 tabular-nums text-xs ${q <= 0 ? 'text-red-600' : row.isTempered ? 'text-sky-700' : q <= threshold ? 'text-amber-600' : 'text-slate-900'}`}>
                       {formatQty(q)}
                     </td>
                     <td className="px-2 py-2 text-right text-slate-700 border-r border-slate-100 tabular-nums text-xs">{formatCurrency(p.pro_baser_price)}</td>
                     <td className="px-2 py-2 text-right text-slate-700 border-r border-slate-100 tabular-nums text-xs">{formatCurrency(p.pro_sale_price)}</td>
-                    <td className="px-2 py-2 text-right text-slate-700 border-r border-slate-100 tabular-nums text-xs">{formatCurrency(p.pro_cost_price)}</td>
-                    <td className="px-2 py-2 text-right font-semibold text-slate-900 border-r border-slate-100 tabular-nums text-xs">{formatCurrency(q * parseFloat(p.pro_cost_price || 0))}</td>
-                    <td className="px-2 py-2 text-center text-xs">{statusBadge(p, row.storeId)}</td>
+                    <td className={`px-2 py-2 text-right font-semibold border-r border-slate-100 tabular-nums text-xs ${row.isTempered ? 'text-sky-700' : 'text-slate-700'}`}>{formatCurrency(costRate)}</td>
+                    <td className="px-2 py-2 text-right font-semibold text-slate-900 border-r border-slate-100 tabular-nums text-xs">{formatCurrency(val)}</td>
+                    <td className="px-2 py-2 text-center text-xs">{rowStatus}</td>
                   </tr>
                 );
               })}
@@ -853,9 +982,9 @@ export default function StockReport() {
             {rawRows.length > 0 && (
               <tfoot>
                 <tr className="bg-slate-800 text-white font-bold text-xs">
-                  <td colSpan={5} className="px-2 py-2.5 text-right uppercase border-r border-slate-600">Grand total (lines above)</td>
-                  <td className="px-2 py-2.5 text-right tabular-nums border-r border-slate-600">{formatQty(grandTotalSimple)}</td>
-                  <td className="px-2 py-2.5 text-right tabular-nums border-r border-slate-600 text-sky-300">{formatQty(grandTotalTempered)}</td>
+                  <td colSpan={6} className="px-2 py-2.5 text-right uppercase border-r border-slate-600">
+                    Grand total (Simple: {formatQty(grandTotalSimple)} · Tempered: {formatQty(grandTotalTempered)})
+                  </td>
                   <td className="px-2 py-2.5 text-right tabular-nums border-r border-slate-600">{formatQty(grandTotalQty)}</td>
                   <td className="px-2 py-2.5 border-r border-slate-600" />
                   <td className="px-2 py-2.5 border-r border-slate-600" />
@@ -876,17 +1005,17 @@ export default function StockReport() {
   const renderStoreWise = () => {
     const rawRows = sortStoreWiseRows(getStoreWiseCombinedRows());
     if (rawRows.length === 0) return <div className="py-16 text-center text-slate-400">No store stock data found</div>;
-    const lineSimpleQty = rawRows.reduce((s, r) => s + (r.simpleQty ?? 0), 0);
-    const lineTemperedQty = rawRows.reduce((s, r) => s + (r.temperedQty ?? 0), 0);
+    const lineSimpleQty = rawRows.filter(r => !r.isTempered).reduce((s, r) => s + r.qty, 0);
+    const lineTemperedQty = rawRows.filter(r => r.isTempered).reduce((s, r) => s + r.qty, 0);
     const lineQty = rawRows.reduce((s, r) => s + r.qty, 0);
-    const lineValue = rawRows.reduce((s, r) => s + r.qty * parseFloat(r.product.pro_cost_price || 0), 0);
+    const lineValue = rawRows.reduce((s, r) => s + (r.lineValue ?? 0), 0);
 
     return (
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="bg-indigo-700 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
           <div className="flex items-center gap-2 font-bold text-base">
             <Store className="w-4 h-4" />
-            Store-wise stock (single table)
+            Store-wise Stock (Simple &amp; Tempered Separate)
           </div>
           <div className="flex gap-4 text-indigo-100 flex-wrap">
             <span><strong className="text-white">{rawRows.length}</strong> line{rawRows.length !== 1 ? 's' : ''}</span>
@@ -902,12 +1031,11 @@ export default function StockReport() {
               <tr className="bg-slate-100 text-slate-700">
                 <th className="px-3 py-2 text-left text-xs font-bold uppercase border-r border-slate-200 w-10">S#</th>
                 <th className="px-3 py-2 text-left text-xs font-bold uppercase border-r border-slate-200">Category</th>
-                <th className="px-3 py-2 text-left text-xs font-bold uppercase border-r border-slate-200 min-w-[120px]">Item Name</th>
+                <th className="px-3 py-2 text-left text-xs font-bold uppercase border-r border-slate-200 min-w-[140px]">Item Name</th>
+                <th className="px-3 py-2 text-center text-xs font-bold uppercase border-r border-slate-200 w-24">Stock Type</th>
                 <th className="px-3 py-2 text-center text-xs font-bold uppercase border-r border-slate-200 w-14">Unit</th>
                 <th className="px-3 py-2 text-left text-xs font-bold uppercase border-r border-slate-200 min-w-[100px]">Store</th>
-                <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-24">Simple</th>
-                <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-24 text-sky-700">Tempered</th>
-                <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-24">Total</th>
+                <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-24">Qty</th>
                 <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-28">Base Rate</th>
                 <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-28">Sale Rate</th>
                 <th className="px-3 py-2 text-right text-xs font-bold uppercase border-r border-slate-200 w-28">Cost Rate</th>
@@ -918,34 +1046,45 @@ export default function StockReport() {
             <tbody className="divide-y divide-slate-100">
               {rawRows.map((row, i) => {
                 const p = row.product;
-                const sq = row.simpleQty ?? 0;
-                const tq = row.temperedQty ?? 0;
+                const q = row.qty;
+                const costRate = row.costRate ?? getCostRateForType(p, row.isTempered);
+                const val = row.lineValue ?? (q * costRate);
+                const threshold = p.low_stock_quantity ?? 10;
+                const rowStatus = q < 0
+                  ? <span className="px-2 py-0.5 rounded text-xs font-bold bg-red-200 text-red-800">Negative</span>
+                  : q === 0
+                    ? <span className="px-2 py-0.5 rounded text-xs font-bold bg-red-100 text-red-700">Out of Stock</span>
+                    : q <= threshold
+                      ? <span className="px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-700">Low Stock</span>
+                      : <span className="px-2 py-0.5 rounded text-xs font-bold bg-green-100 text-green-700">In Stock</span>;
+                const bg = row.isTempered
+                  ? 'bg-sky-50/40'
+                  : (q <= threshold ? 'bg-amber-50' : (i % 2 === 0 ? 'bg-white' : 'bg-slate-50'));
                 return (
-                  <tr key={row.key} className={`${rowBg(p, row.storeId, i)} hover:brightness-95`}>
+                  <tr key={row.key} className={`${bg} hover:brightness-95`}>
                     <td className="px-3 py-2 text-slate-400 border-r border-slate-100 text-xs">{i + 1}</td>
                     <td className="px-3 py-2 text-slate-500 border-r border-slate-100 text-xs">{p.category?.cat_name}</td>
                     <td className="px-3 py-2 font-semibold text-slate-900 border-r border-slate-100">{p.pro_title}</td>
+                    <td className="px-3 py-2 text-center border-r border-slate-100">{renderStockTypeBadge(row.isTempered)}</td>
                     <td className="px-3 py-2 text-center text-slate-500 border-r border-slate-100 text-xs">{p.pro_unit || '—'}</td>
                     <td className="px-3 py-2 text-indigo-900 border-r border-slate-100 text-xs font-medium max-w-[160px] truncate" title={row.storeName || ''}>
                       {row.storeName}
                     </td>
-                    <td className="px-3 py-2 text-right font-semibold text-slate-700 border-r border-slate-100 tabular-nums">{formatQty(sq)}</td>
-                    <td className={`px-3 py-2 text-right font-bold border-r border-slate-100 tabular-nums ${tq > 0 ? 'text-sky-700' : 'text-slate-400'}`}>{formatQty(tq)}</td>
-                    <td className={`px-3 py-2 text-right font-bold border-r border-slate-100 tabular-nums ${p._storeQty <= (p.low_stock_quantity ?? 10) ? 'text-amber-600' : 'text-slate-900'}`}>{formatQty(p._storeQty)}</td>
+                    <td className={`px-3 py-2 text-right font-bold border-r border-slate-100 tabular-nums ${row.isTempered ? 'text-sky-700' : q <= threshold ? 'text-amber-600' : 'text-slate-900'}`}>{formatQty(q)}</td>
                     <td className="px-3 py-2 text-right text-slate-700 border-r border-slate-100 tabular-nums">{formatCurrency(p.pro_baser_price)}</td>
                     <td className="px-3 py-2 text-right text-slate-700 border-r border-slate-100 tabular-nums">{formatCurrency(p.pro_sale_price)}</td>
-                    <td className="px-3 py-2 text-right text-slate-700 border-r border-slate-100 tabular-nums">{formatCurrency(p.pro_cost_price)}</td>
-                    <td className="px-3 py-2 text-right font-semibold border-r border-slate-100 tabular-nums">{formatCurrency(p._storeQty * parseFloat(p.pro_cost_price || 0))}</td>
-                    <td className="px-3 py-2 text-center">{statusBadge(p, row.storeId)}</td>
+                    <td className={`px-3 py-2 text-right font-semibold border-r border-slate-100 tabular-nums ${row.isTempered ? 'text-sky-700' : 'text-slate-700'}`}>{formatCurrency(costRate)}</td>
+                    <td className="px-3 py-2 text-right font-semibold border-r border-slate-100 tabular-nums">{formatCurrency(val)}</td>
+                    <td className="px-3 py-2 text-center">{rowStatus}</td>
                   </tr>
                 );
               })}
             </tbody>
             <tfoot>
               <tr className="bg-indigo-50 font-semibold text-indigo-900">
-                <td colSpan={5} className="px-3 py-2 text-right text-xs uppercase border-r border-slate-200">Grand total</td>
-                <td className="px-3 py-2 text-right tabular-nums border-r border-slate-200">{formatQty(lineSimpleQty)}</td>
-                <td className="px-3 py-2 text-right tabular-nums border-r border-slate-200 text-sky-700">{formatQty(lineTemperedQty)}</td>
+                <td colSpan={6} className="px-3 py-2 text-right text-xs uppercase border-r border-slate-200">
+                  Grand total (Simple: {formatQty(lineSimpleQty)} · Tempered: {formatQty(lineTemperedQty)})
+                </td>
                 <td className="px-3 py-2 text-right tabular-nums border-r border-slate-200">{formatQty(lineQty)}</td>
                 <td className="px-3 py-2 border-r border-slate-200" />
                 <td className="px-3 py-2 border-r border-slate-200" />
@@ -1213,18 +1352,25 @@ export default function StockReport() {
 
         {/* Summary Cards */}
         {summary && (
-          <div className="flex-shrink-0 grid grid-cols-2 md:grid-cols-5 gap-3 px-6 py-3 bg-slate-50 border-b border-slate-200 print:hidden">
+          <div className="flex-shrink-0 grid grid-cols-2 md:grid-cols-6 gap-3 px-6 py-3 bg-slate-50 border-b border-slate-200 print:hidden">
             <div className="bg-white border border-slate-200 rounded-lg p-3 text-center">
               <p className="text-xs font-semibold text-slate-500 uppercase">Total Items</p>
               <p className="text-2xl font-bold text-slate-800">{formatNumber(summary.total)}</p>
             </div>
-            <div className="bg-white border border-blue-200 rounded-lg p-3 text-center">
-              <p className="text-xs font-semibold text-blue-600 uppercase">Total Qty</p>
-              <p className="text-2xl font-bold text-blue-800">{formatQty(summary.totalQty)}</p>
+            <div className="bg-white border border-slate-300 rounded-lg p-3 text-center">
+              <p className="text-xs font-semibold text-slate-600 uppercase">Simple Stock</p>
+              <p className="text-xl font-bold text-slate-800">{formatQty(summary.simpleQty)}</p>
+              <p className="text-[11px] font-semibold text-slate-500">Rs. {formatCurrency(summary.simpleValue)}</p>
+            </div>
+            <div className="bg-sky-50 border border-sky-200 rounded-lg p-3 text-center">
+              <p className="text-xs font-semibold text-sky-700 uppercase">Tempered Stock</p>
+              <p className="text-xl font-bold text-sky-800">{formatQty(summary.temperedQty)}</p>
+              <p className="text-[11px] font-semibold text-sky-600">Rs. {formatCurrency(summary.temperedValue)}</p>
             </div>
             <div className="bg-white border border-emerald-200 rounded-lg p-3 text-center">
               <p className="text-xs font-semibold text-emerald-600 uppercase">Stock Value</p>
               <p className="text-lg font-bold text-emerald-800">Rs. {formatCurrency(summary.totalValue)}</p>
+              <p className="text-[11px] font-semibold text-slate-500">Qty: {formatQty(summary.totalQty)}</p>
             </div>
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-center">
               <p className="text-xs font-semibold text-amber-600 uppercase flex items-center justify-center gap-1"><AlertTriangle className="w-3 h-3" /> Low Stock</p>
@@ -1264,6 +1410,31 @@ export default function StockReport() {
                 value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
                 InputProps={{ startAdornment: <InputAdornment position="start"><Search className="w-4 h-4 text-slate-400" /></InputAdornment>, sx: { borderRadius: '8px', bgcolor: 'white' } }}
               />
+            </div>
+            <div className="min-w-[240px]">
+              <label className="block text-xs font-semibold text-slate-500 mb-1 uppercase">Stock Type</label>
+              <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5">
+                {[
+                  { id: 'all', label: 'All (Separate)' },
+                  { id: 'simple', label: 'Simple Only' },
+                  { id: 'tempered', label: 'Tempered Only' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStockTypeFilter(opt.id)}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors ${
+                      stockTypeFilter === opt.id
+                        ? opt.id === 'tempered'
+                          ? 'bg-sky-600 text-white shadow-sm'
+                          : 'bg-purple-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
             <button onClick={fetchReport} disabled={loading}
               className="flex items-center px-5 py-2 bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white rounded-lg text-sm font-semibold transition-colors">

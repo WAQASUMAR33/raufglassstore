@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { prisma, sqlTableName, sqlBranchWhere } from '@/lib/prisma';
 import { initBranchScope } from '@/lib/branch-server';
+import { ensureProductTempCostColumn } from '@/lib/product-tempered-cost';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,6 +27,7 @@ export async function GET(request) {
   const returnsBranch = Prisma.raw(sqlBranchWhere(branchId, 'sr'));
 
   try {
+    await ensureProductTempCostColumn(prisma);
     const rows = await prisma.$queryRaw`
       SELECT
         period,
@@ -36,10 +38,16 @@ export async function GET(request) {
           DATE_FORMAT(s.created_at + INTERVAL 5 HOUR, '%Y-%m') AS period,
           s.sale_id,
           MAX(CAST(s.total_amount - s.shipping_amount - s.labour_charges AS DECIMAL(18,2))) AS revenue,
-          SUM(CAST(COALESCE(NULLIF(p.pro_cost_price, 0), NULLIF(p.pro_crate, 0), NULLIF(p.pro_baser_price, 0), 0) * sd.qnty AS DECIMAL(18,2))) AS cost
+          COALESCE(SUM(CAST(
+            CASE
+              WHEN COALESCE(sd.is_tempered, 0) = 1
+                THEN COALESCE(NULLIF(p.pro_temp_cost_price, 0), NULLIF(p.pro_cost_price, 0), NULLIF(p.pro_crate, 0), NULLIF(p.pro_baser_price, 0), 0)
+              ELSE COALESCE(NULLIF(p.pro_cost_price, 0), NULLIF(p.pro_crate, 0), NULLIF(p.pro_baser_price, 0), 0)
+            END * COALESCE(sd.qnty, 0)
+          AS DECIMAL(18,2))), 0) AS cost
         FROM ${sales} s
-        JOIN ${saleDetails} sd ON s.sale_id = sd.sale_id
-        JOIN ${products} p ON sd.pro_id = p.pro_id
+        LEFT JOIN ${saleDetails} sd ON s.sale_id = sd.sale_id
+        LEFT JOIN ${products} p ON sd.pro_id = p.pro_id
         WHERE ${salesBranchS}
           AND s.created_at >= DATE_SUB(NOW(), INTERVAL 6 MONTH)
           AND s.bill_type = 'BILL'

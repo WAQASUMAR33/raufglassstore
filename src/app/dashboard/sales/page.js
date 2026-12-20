@@ -132,9 +132,16 @@ import {
 
 const INVOICE_STORE_PHONE_LINE = `Ph:- ${(COMPANY.phones || ['0302-2133218', '0347-7743218']).filter(Boolean).join(', ')}`;
 
-// Sale-page "below cost" check must use cost rate (pro_cost_price), never purchase/crate.
-const getProductCostPrice = (product) => {
+// Sale-page "below cost" check must use exact cost rate:
+// - Tempered (isTempered = true/1) → pro_temp_cost_price (fallback to pro_cost_price if not yet purchased as tempered)
+// - Simple (isTempered = false/0) → pro_cost_price
+const getProductCostPrice = (product, isTempered = false) => {
   if (!product) return 0;
+  const tempFlag = isTempered === true || Number(isTempered) === 1;
+  if (tempFlag) {
+    const tempCostVal = parseFloat(product.pro_temp_cost_price ?? product.temp_cost_price ?? 0);
+    if (Number.isFinite(tempCostVal) && tempCostVal > 0) return tempCostVal;
+  }
   const costPriceVal = parseFloat(product.pro_cost_price ?? product.cost_price ?? 0);
   return Number.isFinite(costPriceVal) && costPriceVal > 0 ? costPriceVal : 0;
 };
@@ -146,9 +153,10 @@ const findCatalogProduct = (catalog, proId) => {
 };
 
 const getCartLineCostRate = (cartRow, catalog) => {
-  const fromCatalog = getProductCostPrice(findCatalogProduct(catalog, cartRow?.pro_id));
+  const isTemp = cartRow?.is_tempered === true || Number(cartRow?.is_tempered) === 1;
+  const fromCatalog = getProductCostPrice(findCatalogProduct(catalog, cartRow?.pro_id), isTemp);
   if (fromCatalog > 0) return fromCatalog;
-  return getProductCostPrice(cartRow);
+  return getProductCostPrice(cartRow, isTemp);
 };
 
 function buildSaleReceiptBill({
@@ -196,7 +204,9 @@ function buildSaleReceiptBill({
     customer: formSelectedCustomer,
     sale_details: (cartItems || []).map((product, index) => {
       const sNo = product.serial_no || (index + 1);
-      let baseSize = product.is_general ? `General: ${product.pro_title}` : (product.size || '');
+      let baseSize = product.is_general
+        ? (`General: ${product.pro_title || 'General Item'}` + (product.comments ? ` - ${product.comments}` : ''))
+        : (product.size || '');
       const addonItems = (product.selected_addons || []).map(a => {
         const name = a.name || a.addon?.name;
         const rate = parseFloat(a.sale_price !== undefined ? a.sale_price : (a.addon?.sale_price || a.rate || 0)) || 0;
@@ -2059,7 +2069,7 @@ function SalesPageContent() {
           stock: 0,
           amount: amount,
           crate: selectedProduct.pro_crate || '',
-          cost_price: getProductCostPrice(selectedProduct),
+          cost_price: getProductCostPrice(selectedProduct, prev.is_tempered),
         };
       });
 
@@ -2503,11 +2513,19 @@ function SalesPageContent() {
   const updateRowTitle = (rowId, newTitle) => {
     setProductTableData(prev => prev.map(p => {
       if (p.id !== rowId) return p;
+      const addonsSummary = (p.selected_addons || []).length > 0
+        ? ` [Ad-Ons: ${(p.selected_addons || []).map(a => {
+            const name = a.name || a.addon?.name;
+            const rate = parseFloat(a.sale_price || a.addon?.sale_price || a.rate || 0);
+            return rate > 0 ? `${name} @ ${rate}` : name;
+          }).filter(Boolean).join(', ')}]`
+        : '';
+      const commentPart = p.comments ? ` - ${p.comments}` : '';
       return {
         ...p,
         pro_title: newTitle,
         is_general: true,
-        size: `General: ${newTitle}`
+        size: `General: ${newTitle}${addonsSummary}${commentPart}`
       };
     }));
   };
@@ -2515,11 +2533,14 @@ function SalesPageContent() {
   const handleAddGeneralItem = () => {
     const store = formSelectedStore || stores.find(s => s.store_name?.toLowerCase().includes('main')) || stores[0];
     const generalProd = products.find(p => p.pro_title?.toLowerCase().includes('general product')) || { pro_id: 3, pro_title: 'General Product' };
+    const existingGenCount = productTableData.filter(p => p.is_general || p.pro_id === 3 || p.pro_title?.toLowerCase().includes('general product')).length;
+    const defaultName = existingGenCount > 0 ? `General Item ${existingGenCount + 1}` : 'General Item';
     const newProduct = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       pro_id: generalProd.pro_id,
-      pro_title: 'General Item',
+      pro_title: defaultName,
       is_general: true,
+      is_tempered: 0,
       storeid: store?.storeid || 1,
       store_name: store?.store_name || 'Main Store',
       width_in: '',
@@ -2538,12 +2559,12 @@ function SalesPageContent() {
       comments: '',
       amount: 0,
       stock: 9999,
-      size: 'General: General Item',
+      size: `General: ${defaultName}`,
       cost_price: 0
     };
-    setProductTableData(prev => [newProduct, ...prev]);
+    setProductTableData(prev => [...prev, newProduct]);
     setActiveRowId(newProduct.id);
-    showSnackbar('General product row added. Enter name and price directly in the grid.', 'success');
+    showSnackbar('General item row added. Enter name and rate directly in the grid.', 'success');
   };
 
   const removeRowAddon = (rowId, addonId) => {
@@ -2676,7 +2697,7 @@ function SalesPageContent() {
       amount: lineAmount,
       stock: productFormData.stock,
       size: sizeStr,
-      cost_price: getProductCostPrice(formSelectedProduct),
+      cost_price: getProductCostPrice(formSelectedProduct, productFormData.is_tempered),
       formula: getProductFormula(formSelectedProduct, products, formulas),
       last_rate: lastChargedRate != null ? lastChargedRate : null,
       last_rate_info: lastChargedInfo || null
@@ -3087,17 +3108,29 @@ function SalesPageContent() {
       if (fullOrder.sale_details && Array.isArray(fullOrder.sale_details)) {
         const mappedProducts = fullOrder.sale_details.map((item, index) => {
           const sNo = item.serial_no || item.vehicle_no || (item.size ? item.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) || (index + 1);
+          const isTemp = Number(item.is_tempered) === 1 || item.is_tempered === true ? 1 : 0;
+          const catalogProd = findCatalogProduct(products, item.pro_id) || item.product;
+          const isGeneral =
+            item.pro_id === 3 ||
+            catalogProd?.pro_title?.toLowerCase().includes('general product') ||
+            /^(?:General:\s*|\[General:\s*)/i.test(String(item.size || '').trim());
+          const genMatch = String(item.size || '').trim().match(/^(?:General:\s*|\[General:\s*)([^\]\n]+)\]?/i);
+          let title = item.product ? item.product.pro_title : 'Unknown Product';
+          if (isGeneral && genMatch) {
+            title = genMatch[1].split(' - ')[0].trim() || title;
+          }
           return {
-            id: Date.now() + index,
+            id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
             serial_no: sNo,
             pro_id: item.pro_id,
-            pro_title: item.product ? item.product.pro_title : 'Unknown Product',
-            is_tempered: Number(item.is_tempered) === 1 || item.is_tempered === true ? 1 : 0,
+            pro_title: title,
+            is_general: isGeneral,
+            is_tempered: isTemp,
             quantity: parseFloat(item.qnty || 0),
             rate: parseFloat(item.unit_rate || 0),
             amount: parseFloat(item.total_amount || 0),
-            crate: item.product ? (item.product.pro_crate || '') : '',
-            cost_price: getProductCostPrice(item.product),
+            crate: catalogProd ? (catalogProd.pro_crate || '') : '',
+            cost_price: getProductCostPrice(catalogProd, isTemp),
             stock: 0, // Stock will need to be fetched or updated
             ...parseSizeDetails(item.size),
             size: item.size || '',
@@ -3563,8 +3596,9 @@ function SalesPageContent() {
         return;
       }
 
-      if (productTableData.length === 0) {
-        showSnackbar('Please add at least one product', 'error');
+      const hardwareAmt = parseFloat(paymentData.hardwareAmount) || 0;
+      if (productTableData.length === 0 && hardwareAmt <= 0) {
+        showSnackbar('Please add at least one product or enter a hardware amount', 'error');
         return;
       }
 
@@ -3579,8 +3613,8 @@ function SalesPageContent() {
       const advancePayment = parseFloat(paymentData.advancePayment) || 0;
       const finalPaymentTotal = Number((totalCashReceived + advancePayment).toFixed(2)); // Total paid on this bill (advance + cash/bank)
 
-      // Additional validation
-      if (totalAmount <= 0) {
+      // Additional validation (allow hardware-only bill when grandTotal > 0 and hardwareAmt > 0)
+      if (totalAmount <= 0 && !(hardwareAmt > 0 && grandTotal > 0)) {
         showSnackbar('Total amount must be greater than 0', 'error');
         return;
       }
@@ -3707,7 +3741,9 @@ function SalesPageContent() {
         loaded_order_id: loadedOrderId || null,
         sale_details: getCartItemsInAddOrder().map((product, idx) => {
           const sNo = product.serial_no || (idx + 1);
-          let baseSize = product.is_general ? `General: ${product.pro_title}` : (product.size || '');
+          let baseSize = product.is_general
+            ? (`General: ${product.pro_title || 'General Item'}` + (product.comments ? ` - ${product.comments}` : ''))
+            : (product.size || '');
           const addonItems = (product.selected_addons || []).map(a => {
             const name = a.name || a.addon?.name;
             const rate = parseFloat(a.sale_price !== undefined ? a.sale_price : (a.addon?.sale_price || a.rate || 0)) || 0;
@@ -6028,24 +6064,36 @@ function SalesPageContent() {
 
       // 3. Set Products
       if (orderData.sale_details && Array.isArray(orderData.sale_details)) {
-        const products = orderData.sale_details.map((detail, index) => {
+        const mappedOrderProducts = orderData.sale_details.map((detail, index) => {
           const sNo = detail.serial_no || detail.vehicle_no || (detail.size ? detail.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) || (index + 1);
+          const isTemp = Number(detail.is_tempered) === 1 || detail.is_tempered === true ? 1 : 0;
+          const catalogProd = findCatalogProduct(products, detail.pro_id) || detail.product;
+          const isGeneral =
+            detail.pro_id === 3 ||
+            catalogProd?.pro_title?.toLowerCase().includes('general product') ||
+            /^(?:General:\s*|\[General:\s*)/i.test(String(detail.size || '').trim());
+          const genMatch = String(detail.size || '').trim().match(/^(?:General:\s*|\[General:\s*)([^\]\n]+)\]?/i);
+          let title = detail.product?.pro_title || detail.product?.pro_name || 'Unknown Product';
+          if (isGeneral && genMatch) {
+            title = genMatch[1].split(' - ')[0].trim() || title;
+          }
           return {
-            id: Date.now() + index + Math.random(),
+            id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
             serial_no: sNo,
             pro_id: detail.pro_id,
-            pro_title: detail.product?.pro_title || detail.product?.pro_name || 'Unknown Product',
-            is_tempered: Number(detail.is_tempered) === 1 || detail.is_tempered === true ? 1 : 0,
+            pro_title: title,
+            is_general: isGeneral,
+            is_tempered: isTemp,
             storeid: orderData.store_id,
             store_name: stores.find(s => s.storeid === orderData.store_id)?.store_name || 'Store',
             quantity: parseFloat(detail.qnty) || 0,
             rate: parseFloat(detail.unit_rate) || 0,
             amount: parseFloat(detail.total_amount) || 0,
-            cost_price: getProductCostPrice(detail.product),
+            cost_price: getProductCostPrice(catalogProd, isTemp),
             stock: detail.product?.pro_stock_qnty || 0 // Note: This might need a fresh fetch for latest stock
           };
         });
-        setProductTableData(products);
+        setProductTableData(mappedOrderProducts);
       }
 
       // 4. Set Payment Data (Notes, Discount, etc.)
@@ -6732,12 +6780,24 @@ function SalesPageContent() {
       setProductTableData(getSaleDetailsForCart(fullSale.sale_details || []).map((detail, index) => {
         const detailStoreId = detail.store_id || fullSale.store_id;
         const matchingStore = stores.find(s => s.storeid === detailStoreId);
+        const isTemp = Number(detail.is_tempered) === 1 || detail.is_tempered === true ? 1 : 0;
+        const catalogProd = findCatalogProduct(products, detail.pro_id) || detail.product;
+        const isGeneral =
+          detail.pro_id === 3 ||
+          catalogProd?.pro_title?.toLowerCase().includes('general product') ||
+          /^(?:General:\s*|\[General:\s*)/i.test(String(detail.size || '').trim());
+        const genMatch = String(detail.size || '').trim().match(/^(?:General:\s*|\[General:\s*)([^\]\n]+)\]?/i);
+        let title = detail.product?.pro_title || detail.pro_title || `Product #${detail.pro_id}`;
+        if (isGeneral && genMatch) {
+          title = genMatch[1].split(' - ')[0].trim() || title;
+        }
         return {
-          id: detail.sale_detail_id || (Date.now() + index),
+          id: detail.sale_detail_id || `${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
           serial_no: detail.serial_no || detail.vehicle_no || (detail.size ? detail.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) || (index + 1),
           pro_id: detail.pro_id,
-          pro_title: detail.product?.pro_title || detail.pro_title || `Product #${detail.pro_id}`,
-          is_tempered: Number(detail.is_tempered) === 1 || detail.is_tempered === true ? 1 : 0,
+          pro_title: title,
+          is_general: isGeneral,
+          is_tempered: isTemp,
           storeid: detailStoreId || '',
           store_name: matchingStore?.store_name || detail.store?.store_name || '',
           quantity: parseFloat(detail.qnty),
@@ -6748,7 +6808,7 @@ function SalesPageContent() {
           crate: parseFloat(detail.unit_rate),
           ...parseSizeDetails(detail.size),
           size: detail.size || '',
-          cost_price: getProductCostPrice(detail.product)
+          cost_price: getProductCostPrice(catalogProd, isTemp)
         };
       }));
 
@@ -7860,7 +7920,8 @@ function SalesPageContent() {
                           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
                             {visibleCrates.includes(option.pro_id) && (
                               <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                                {option.pro_cost_price ? 'PKR ' + fmtRateQty(option.pro_cost_price) : 'N/A'}
+                                {option.pro_cost_price ? `Simple: PKR ${fmtRateQty(option.pro_cost_price)}` : 'N/A'}
+                                {parseFloat(option.pro_temp_cost_price || 0) > 0 ? ` | Temp: PKR ${fmtRateQty(option.pro_temp_cost_price)}` : ''}
                               </Typography>
                             )}
                             <IconButton
@@ -7935,7 +7996,14 @@ function SalesPageContent() {
                   </Typography>
                   <Tooltip title="Check for Tempered glass (deducts Tempered stock). Unchecked = Simple / Non-Tempered glass.">
                     <Box
-                      onClick={() => setProductFormData(prev => ({ ...prev, is_tempered: !prev.is_tempered }))}
+                      onClick={() => setProductFormData(prev => {
+                        const nextTemp = !prev.is_tempered;
+                        return {
+                          ...prev,
+                          is_tempered: nextTemp,
+                          cost_price: formSelectedProduct ? getProductCostPrice(formSelectedProduct, nextTemp) : prev.cost_price,
+                        };
+                      })}
                       sx={{
                         height: 40,
                         display: 'flex',
@@ -7956,7 +8024,14 @@ function SalesPageContent() {
                         size="small"
                         checked={Boolean(productFormData.is_tempered)}
                         onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => setProductFormData(prev => ({ ...prev, is_tempered: e.target.checked }))}
+                        onChange={(e) => {
+                          const nextTemp = e.target.checked;
+                          setProductFormData(prev => ({
+                            ...prev,
+                            is_tempered: nextTemp,
+                            cost_price: formSelectedProduct ? getProductCostPrice(formSelectedProduct, nextTemp) : prev.cost_price,
+                          }));
+                        }}
                         sx={{ p: 0.25, color: '#64748b', '&.Mui-checked': { color: '#0284c7' } }}
                       />
                     </Box>
@@ -8605,11 +8680,29 @@ function SalesPageContent() {
               </Box>
 
               {/* Product Table Header with Switch Toolbar */}
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1, px: 0.5 }}>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1, px: 0.5, flexWrap: 'wrap', gap: 1 }}>
                 <Typography variant="subtitle2" sx={{ fontWeight: 800, color: '#1e293b', fontSize: '0.9rem' }}>
                   Bill Items ({productTableData.length})
                 </Typography>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={handleAddGeneralItem}
+                    sx={{
+                      textTransform: 'none',
+                      fontWeight: 700,
+                      fontSize: '0.75rem',
+                      py: 0.35,
+                      px: 1.25,
+                      borderColor: '#f59e0b',
+                      color: '#b45309',
+                      bgcolor: '#fffbeb',
+                      '&:hover': { bgcolor: '#fef3c7', borderColor: '#d97706' }
+                    }}
+                  >
+                    + General Item
+                  </Button>
                   <FormControlLabel
                     control={
                       <Switch
@@ -8709,40 +8802,13 @@ function SalesPageContent() {
                             </TableCell>
                             <TableCell sx={{ py: 0.5, fontWeight: 700 }}>
                               {(() => {
-                                const isRepeated = index > 0 && (
-                                  (product.pro_id && product.pro_id === productTableData[index - 1]?.pro_id) ||
-                                  (product.pro_title && product.pro_title === productTableData[index - 1]?.pro_title)
+                                const isGeneralRow = Boolean(
+                                  product.is_general ||
+                                  product.pro_id === 3 ||
+                                  product.pro_title === 'General Product' ||
+                                  product.pro_title?.toLowerCase().includes('general product')
                                 );
-                                if (isRepeated) {
-                                  return (
-                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                                      <Typography variant="body2" sx={{ color: '#94a3b8', fontStyle: 'italic', fontSize: '0.8rem' }}>
-                                        "
-                                      </Typography>
-                                      <Tooltip title={product.is_tempered ? 'Tempered (click to switch to Simple)' : 'Simple (click to switch to Tempered)'}>
-                                        <Chip
-                                          size="small"
-                                          clickable
-                                          label={product.is_tempered ? 'Temp' : 'Simple'}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setProductTableData(prev => prev.map(row => row.id === product.id ? { ...row, is_tempered: row.is_tempered ? 0 : 1 } : row));
-                                          }}
-                                          sx={{
-                                            height: 18,
-                                            fontSize: '0.62rem',
-                                            fontWeight: 700,
-                                            bgcolor: product.is_tempered ? '#e0f2fe' : '#f1f5f9',
-                                            color: product.is_tempered ? '#0369a1' : '#64748b',
-                                            border: product.is_tempered ? '1px solid #38bdf8' : '1px solid #cbd5e1',
-                                            '& .MuiChip-label': { px: 0.6 },
-                                          }}
-                                        />
-                                      </Tooltip>
-                                    </Box>
-                                  );
-                                }
-                                if (product.is_general || product.pro_id === 3 || product.pro_title === 'General Product') {
+                                if (isGeneralRow) {
                                   return (
                                     <TextField
                                       size="small"
@@ -8769,6 +8835,55 @@ function SalesPageContent() {
                                     />
                                   );
                                 }
+                                const prevRow = index > 0 ? productTableData[index - 1] : null;
+                                const prevIsGeneral = Boolean(
+                                  prevRow?.is_general ||
+                                  prevRow?.pro_id === 3 ||
+                                  prevRow?.pro_title === 'General Product'
+                                );
+                                const isRepeated = index > 0 && !prevIsGeneral && (
+                                  (product.pro_id && product.pro_id === prevRow?.pro_id) ||
+                                  (product.pro_title && product.pro_title === prevRow?.pro_title)
+                                );
+                                const toggleRowTempered = (e) => {
+                                  e.stopPropagation();
+                                  setProductTableData(prev => prev.map(row => {
+                                    if (row.id !== product.id) return row;
+                                    const nextTemp = row.is_tempered ? 0 : 1;
+                                    const catProd = findCatalogProduct(products, row.pro_id);
+                                    return {
+                                      ...row,
+                                      is_tempered: nextTemp,
+                                      cost_price: catProd ? getProductCostPrice(catProd, nextTemp) : getProductCostPrice(row, nextTemp),
+                                    };
+                                  }));
+                                };
+                                if (isRepeated) {
+                                  return (
+                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                      <Typography variant="body2" sx={{ color: '#94a3b8', fontStyle: 'italic', fontSize: '0.8rem' }}>
+                                        "
+                                      </Typography>
+                                      <Tooltip title={product.is_tempered ? 'Tempered (click to switch to Simple)' : 'Simple (click to switch to Tempered)'}>
+                                        <Chip
+                                          size="small"
+                                          clickable
+                                          label={product.is_tempered ? 'Temp' : 'Simple'}
+                                          onClick={toggleRowTempered}
+                                          sx={{
+                                            height: 18,
+                                            fontSize: '0.62rem',
+                                            fontWeight: 700,
+                                            bgcolor: product.is_tempered ? '#e0f2fe' : '#f1f5f9',
+                                            color: product.is_tempered ? '#0369a1' : '#64748b',
+                                            border: product.is_tempered ? '1px solid #38bdf8' : '1px solid #cbd5e1',
+                                            '& .MuiChip-label': { px: 0.6 },
+                                          }}
+                                        />
+                                      </Tooltip>
+                                    </Box>
+                                  );
+                                }
                                 return (
                                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
                                     <span>{product.pro_title}</span>
@@ -8777,10 +8892,7 @@ function SalesPageContent() {
                                         size="small"
                                         clickable
                                         label={product.is_tempered ? 'Temp' : 'Simple'}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setProductTableData(prev => prev.map(row => row.id === product.id ? { ...row, is_tempered: row.is_tempered ? 0 : 1 } : row));
-                                        }}
+                                        onClick={toggleRowTempered}
                                         sx={{
                                           height: 18,
                                           fontSize: '0.62rem',

@@ -5,6 +5,7 @@ import { sumSaleReportSummary } from '@/lib/sale-report-amounts';
 import { isEmployeeExpense } from '@/lib/employee-expense-helper';
 import { getAssetsList } from '@/lib/assets-helper';
 import { attachTemperedStockFields } from '@/lib/storeStock';
+import { attachTempCostToProducts, resolveProductCostRate } from '@/lib/product-tempered-cost';
 
 
 // Helper to parse dates in Pakistan Standard Time (UTC+5)
@@ -885,7 +886,10 @@ async function getStockReport() {
   const enrichedStoreStocks = await attachTemperedStockFields(allStoreStockRows, prisma);
   const enrichedByKey = new Map(enrichedStoreStocks.map((r) => [`${r.store_id}:${r.pro_id}`, r]));
 
-  const products = rawProducts.map((p) => ({
+  // Attach separate tempered cost rate (`pro_temp_cost_price`) to every product
+  const rawProductsWithTempCost = await attachTempCostToProducts(prisma, rawProducts);
+
+  const products = rawProductsWithTempCost.map((p) => ({
     ...p,
     store_stocks: (p.store_stocks || []).map((ss) => {
       const e = enrichedByKey.get(`${ss.store_id}:${ss.pro_id}`);
@@ -924,12 +928,18 @@ async function getStockReport() {
         totalStock: 0,
         totalSimpleStock: 0,
         totalTemperedStock: 0,
+        totalSimpleValue: 0,
+        totalTemperedValue: 0,
         totalValue: 0
       };
     }
 
-    // Use actual store stock quantity (Simple + Tempered)
-    const stockValue = totalStockQty * parseFloat(product.pro_cost_price || 0);
+    // Separate valuation: Simple qty × Simple cost rate + Tempered qty × Tempered cost rate
+    const simpleCostRate = resolveProductCostRate(product, false);
+    const temperedCostRate = resolveProductCostRate(product, true);
+    const simpleStockValue = Number((simpleStockQty * simpleCostRate).toFixed(2));
+    const temperedStockValue = Number((temperedStockQty * temperedCostRate).toFixed(2));
+    const stockValue = Number((simpleStockValue + temperedStockValue).toFixed(2));
 
     // Add calculated stock quantity to product object
     const productWithStock = {
@@ -938,6 +948,8 @@ async function getStockReport() {
       temperedStockQty,
       actualStockQty: totalStockQty,
       pro_stock_qnty: totalStockQty,
+      simpleStockValue,
+      temperedStockValue,
       stockValue
     };
 
@@ -946,19 +958,32 @@ async function getStockReport() {
     stockByCategory[catId].totalStock += totalStockQty;
     stockByCategory[catId].totalSimpleStock += simpleStockQty;
     stockByCategory[catId].totalTemperedStock += temperedStockQty;
+    stockByCategory[catId].totalSimpleValue += simpleStockValue;
+    stockByCategory[catId].totalTemperedValue += temperedStockValue;
     stockByCategory[catId].totalValue += stockValue;
   });
 
   const reportData = Object.values(stockByCategory);
 
-  // Calculate summary using actual store stock (Simple + Tempered)
+  // Calculate summary using actual store stock (Simple + Tempered) and their respective cost rates
+  const totalSimpleStockValue = products.reduce((sum, p) => {
+    const sq = p.store_stocks?.reduce((s, ss) => s + parseFloat(ss.stock_quantity || 0), 0) || 0;
+    return sum + sq * resolveProductCostRate(p, false);
+  }, 0);
+  const totalTemperedStockValue = products.reduce((sum, p) => {
+    const tq = p.store_stocks?.reduce((s, ss) => s + parseFloat(ss.tempered_stock_quantity || 0), 0) || 0;
+    return sum + tq * resolveProductCostRate(p, true);
+  }, 0);
+
   const summary = {
     totalProducts: products.length,
     totalCategories: reportData.length,
     totalSimpleStock: products.reduce((sum, p) => sum + (p.store_stocks?.reduce((s, ss) => s + parseFloat(ss.stock_quantity || 0), 0) || 0), 0),
     totalTemperedStock: products.reduce((sum, p) => sum + (p.store_stocks?.reduce((s, ss) => s + parseFloat(ss.tempered_stock_quantity || 0), 0) || 0), 0),
     totalStock: products.reduce((sum, p) => sum + getProductStockTotal(p), 0),
-    totalStockValue: products.reduce((sum, p) => sum + (getProductStockTotal(p) * parseFloat(p.pro_cost_price || 0)), 0),
+    totalSimpleStockValue: Number(totalSimpleStockValue.toFixed(2)),
+    totalTemperedStockValue: Number(totalTemperedStockValue.toFixed(2)),
+    totalStockValue: Number((totalSimpleStockValue + totalTemperedStockValue).toFixed(2)),
     lowStockItems: products.filter(p => {
       const actualStock = getProductStockTotal(p);
       return actualStock < 10 && actualStock > 0;
@@ -1111,13 +1136,37 @@ async function getProfitReport(startDate, endDate) {
     })
   ]);
 
-  // Calculate profit for each sale
+  // Attach is_tempered on sale_details + pro_temp_cost_price on products for exact Simple vs Tempered profit costing
+  const allSaleIds = sales.map((s) => Number(s.sale_id)).filter((id) => Number.isFinite(id) && id > 0);
+  const saleDetailTemperedMap = new Map();
+  if (allSaleIds.length > 0) {
+    try {
+      const tRows = await prisma.$queryRawUnsafe(
+        `SELECT sale_detail_id, is_tempered FROM sale_details WHERE sale_id IN (${allSaleIds.join(',')})`
+      );
+      for (const r of tRows || []) {
+        saleDetailTemperedMap.set(Number(r.sale_detail_id), Number(r.is_tempered) === 1);
+      }
+    } catch (_) { /* column may not exist yet on fresh DB */ }
+  }
+
+  const allProfitProducts = [];
+  sales.forEach((s) => (s.sale_details || []).forEach((d) => { if (d.product) allProfitProducts.push(d.product); }));
+  const enrichedProfitProducts = await attachTempCostToProducts(prisma, allProfitProducts);
+  const tempCostByProId = new Map(
+    (enrichedProfitProducts || []).map((p) => [Number(p.pro_id), parseFloat(p.pro_temp_cost_price || 0) || 0])
+  );
+
+  // Calculate profit for each sale (picking exact cost rate: tempered vs simple)
   const salesWithProfit = sales.map(sale => {
     let totalCost = 0;
 
     sale.sale_details.forEach(detail => {
       const qnty = parseFloat(detail.qnty || 0);
-      const costPrice = parseFloat(detail.product?.pro_cost_price || detail.product?.pro_crate || detail.product?.pro_baser_price || 0);
+      const isTempered = saleDetailTemperedMap.get(Number(detail.sale_detail_id)) === true;
+      const tempCost = tempCostByProId.get(Number(detail.pro_id)) || 0;
+      const simpleCost = parseFloat(detail.product?.pro_cost_price || detail.product?.pro_crate || detail.product?.pro_baser_price || 0);
+      const costPrice = (isTempered && tempCost > 0) ? tempCost : simpleCost;
       totalCost += costPrice * qnty;
     });
 

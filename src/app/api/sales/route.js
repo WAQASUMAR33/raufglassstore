@@ -1606,9 +1606,12 @@ export async function POST(request) {
     saleLog('💰💰💰 SPLIT PAYMENTS IS ARRAY:', Array.isArray(split_payments));
     saleLog('💰💰💰 SPLIT PAYMENTS LENGTH:', split_payments?.length);
 
-    if (!cus_id || !store_id || total_amount === undefined || total_amount === null || payment === undefined || payment === null || !sale_details || sale_details.length === 0) {
-      saleLog('❌ Sales API - Missing required fields:', { cus_id, store_id, total_amount, payment, sale_details });
-      return NextResponse.json({ error: 'Missing required fields including store_id' }, { status: 400 });
+    const saleDetailsList = Array.isArray(sale_details) ? sale_details : [];
+    const hasHardwareOnly = parseFloat(hardware_amount || 0) > 0;
+
+    if (!cus_id || !store_id || total_amount === undefined || total_amount === null || payment === undefined || payment === null || (saleDetailsList.length === 0 && !hasHardwareOnly)) {
+      saleLog('❌ Sales API - Missing required fields:', { cus_id, store_id, total_amount, payment, sale_details: saleDetailsList, hardware_amount });
+      return NextResponse.json({ error: 'Missing required fields: select customer, store, and add at least one product or hardware amount' }, { status: 400 });
     }
 
     // Additional validation for numeric values (allow zero-total sales if discount matches subtotal)
@@ -1848,7 +1851,7 @@ export async function POST(request) {
         }
       }
 
-      const detailRows = sale_details.map((detail) => ({
+      const detailRows = saleDetailsList.map((detail) => ({
         sale_id: sale.sale_id,
         store_id: parseInt(store_id),
         pro_id: detail.pro_id,
@@ -1886,7 +1889,7 @@ export async function POST(request) {
             throw storeIdError;
           }
         }
-        await saveSaleDetailTempered(tx, sale.sale_id, sale_details);
+        await saveSaleDetailTempered(tx, sale.sale_id, saleDetailsList);
       }
 
       // Create split payments if provided
@@ -1912,9 +1915,9 @@ export async function POST(request) {
       }
 
       // isQuotation and isOrder are already defined above (before transaction)
-      // Update store stock quantities (instead of global product stock) - Skip for quotations and orders
-      if (!isQuotation && !isOrder && store_id) {
-        await bulkUpdateStoreStock(store_id, sale_details, 'decrement', validatedUpdatedBy, tx);
+      // Update store stock quantities (instead of global product stock) - Skip for quotations, orders, and hardware-only bills
+      if (!isQuotation && !isOrder && store_id && saleDetailsList.length > 0) {
+        await bulkUpdateStoreStock(store_id, saleDetailsList, 'decrement', validatedUpdatedBy, tx);
       }
 
       // Special accounts already fetched before transaction
@@ -3045,29 +3048,32 @@ export async function PUT(request) {
         }
       });
 
-      // 3d. Create new sale details
+      // 3d. Create new sale details (may be empty for hardware-only bills)
       const finalStoreId = store_id ? parseInt(store_id) : existingSale.store_id;
-      const saleDetailPromises = sale_details.map(detail =>
-        tx.saleDetail.create({
-          data: {
-            sale_id: sale.sale_id,
-            store_id: finalStoreId,
-            pro_id: detail.pro_id,
-            vehicle_no: detail.serial_no ? String(detail.serial_no) : (detail.vehicle_no || null),
-            size: detail.size ? String(detail.size) : null,
-            qnty: Number(parseFloat(detail.qnty || 0).toFixed(2)),
-            unit: detail.unit,
-            unit_rate: Number(parseFloat(detail.unit_rate || 0).toFixed(2)),
-            total_amount: Number(parseFloat(detail.total_amount || 0).toFixed(2)),
-            discount: Number(parseFloat(detail.discount || 0).toFixed(2)),
-            net_total: Number((parseFloat(detail.total_amount || 0) - parseFloat(detail.discount || 0)).toFixed(2)),
-            cus_id,
-            updated_by: validatedUpdatedBy
-          }
-        })
-      );
-      await Promise.all(saleDetailPromises);
-      await saveSaleDetailTempered(tx, sale.sale_id, sale_details);
+      const putSaleDetailsList = Array.isArray(sale_details) ? sale_details : [];
+      if (putSaleDetailsList.length > 0) {
+        const saleDetailPromises = putSaleDetailsList.map(detail =>
+          tx.saleDetail.create({
+            data: {
+              sale_id: sale.sale_id,
+              store_id: finalStoreId,
+              pro_id: detail.pro_id,
+              vehicle_no: detail.serial_no ? String(detail.serial_no) : (detail.vehicle_no || null),
+              size: detail.size ? String(detail.size) : null,
+              qnty: Number(parseFloat(detail.qnty || 0).toFixed(2)),
+              unit: detail.unit,
+              unit_rate: Number(parseFloat(detail.unit_rate || 0).toFixed(2)),
+              total_amount: Number(parseFloat(detail.total_amount || 0).toFixed(2)),
+              discount: Number(parseFloat(detail.discount || 0).toFixed(2)),
+              net_total: Number((parseFloat(detail.total_amount || 0) - parseFloat(detail.discount || 0)).toFixed(2)),
+              cus_id,
+              updated_by: validatedUpdatedBy
+            }
+          })
+        );
+        await Promise.all(saleDetailPromises);
+        await saveSaleDetailTempered(tx, sale.sale_id, putSaleDetailsList);
+      }
 
       // 3e. Delete and recreate split payments
       await tx.splitPayment.deleteMany({ where: { sale_id: id } });
@@ -3092,8 +3098,8 @@ export async function PUT(request) {
       const isNewBillQuotationOrOrder =
         bill_type === 'QUOTATION' || bill_type === 'ORDER' || bill_type === 'ORDER_TRASH';
 
-      if (!isNewBillQuotationOrOrder && finalStoreId) {
-        const storeStockUpdatePromises = sale_details.map(async detail => {
+      if (!isNewBillQuotationOrOrder && finalStoreId && putSaleDetailsList.length > 0) {
+        const storeStockUpdatePromises = putSaleDetailsList.map(async detail => {
           const isTempered = detail.is_tempered === true || Number(detail.is_tempered) === 1;
           await updateStoreStock(finalStoreId, detail.pro_id, parseFloat(detail.qnty || 0), 'decrement', validatedUpdatedBy, tx, isTempered);
         });
