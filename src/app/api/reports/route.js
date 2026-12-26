@@ -1153,11 +1153,14 @@ async function getProfitReport(startDate, endDate) {
   const allProfitProducts = [];
   sales.forEach((s) => (s.sale_details || []).forEach((d) => { if (d.product) allProfitProducts.push(d.product); }));
   const enrichedProfitProducts = await attachTempCostToProducts(prisma, allProfitProducts);
+  const simpleCostByProId = new Map(
+    (enrichedProfitProducts || []).map((p) => [Number(p.pro_id), parseFloat(p.pro_simple_cost_price ?? p.pro_cost_price ?? 0) || 0])
+  );
   const tempCostByProId = new Map(
     (enrichedProfitProducts || []).map((p) => [Number(p.pro_id), parseFloat(p.pro_temp_cost_price || 0) || 0])
   );
 
-  // Calculate profit for each sale (picking exact cost rate: tempered vs simple)
+  // Calculate profit for each sale (picking exact cost rate: latest tempered vs latest simple purchase)
   const salesWithProfit = sales.map(sale => {
     let totalCost = 0;
 
@@ -1165,7 +1168,8 @@ async function getProfitReport(startDate, endDate) {
       const qnty = parseFloat(detail.qnty || 0);
       const isTempered = saleDetailTemperedMap.get(Number(detail.sale_detail_id)) === true;
       const tempCost = tempCostByProId.get(Number(detail.pro_id)) || 0;
-      const simpleCost = parseFloat(detail.product?.pro_cost_price || detail.product?.pro_crate || detail.product?.pro_baser_price || 0);
+      const latestSimple = simpleCostByProId.get(Number(detail.pro_id)) || 0;
+      const simpleCost = latestSimple > 0 ? latestSimple : parseFloat(detail.product?.pro_cost_price || detail.product?.pro_crate || detail.product?.pro_baser_price || 0);
       const costPrice = (isTempered && tempCost > 0) ? tempCost : simpleCost;
       totalCost += costPrice * qnty;
     });

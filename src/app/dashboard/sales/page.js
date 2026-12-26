@@ -132,9 +132,9 @@ import {
 
 const INVOICE_STORE_PHONE_LINE = `Ph:- ${(COMPANY.phones || ['0302-2133218', '0347-7743218']).filter(Boolean).join(', ')}`;
 
-// Sale-page "below cost" check must use exact cost rate:
-// - Tempered (isTempered = true/1) → pro_temp_cost_price (fallback to pro_cost_price if not yet purchased as tempered)
-// - Simple (isTempered = false/0) → pro_cost_price
+// Sale-page "below cost" check must use exact cost rate from latest purchase records:
+// - Tempered (isTempered = true/1) → pro_temp_cost_price (fallback to simple cost if not yet purchased as tempered)
+// - Simple (isTempered = false/0) → pro_simple_cost_price / pro_cost_price
 const getProductCostPrice = (product, isTempered = false) => {
   if (!product) return 0;
   const tempFlag = isTempered === true || Number(isTempered) === 1;
@@ -142,7 +142,7 @@ const getProductCostPrice = (product, isTempered = false) => {
     const tempCostVal = parseFloat(product.pro_temp_cost_price ?? product.temp_cost_price ?? 0);
     if (Number.isFinite(tempCostVal) && tempCostVal > 0) return tempCostVal;
   }
-  const costPriceVal = parseFloat(product.pro_cost_price ?? product.cost_price ?? 0);
+  const costPriceVal = parseFloat(product.pro_simple_cost_price ?? product.pro_cost_price ?? product.cost_price ?? 0);
   return Number.isFinite(costPriceVal) && costPriceVal > 0 ? costPriceVal : 0;
 };
 
@@ -7920,7 +7920,7 @@ function SalesPageContent() {
                           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
                             {visibleCrates.includes(option.pro_id) && (
                               <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                                {option.pro_cost_price ? `Simple: PKR ${fmtRateQty(option.pro_cost_price)}` : 'N/A'}
+                                {getProductCostPrice(option, false) > 0 ? `Simple: PKR ${fmtRateQty(getProductCostPrice(option, false))}` : 'Simple: N/A'}
                                 {parseFloat(option.pro_temp_cost_price || 0) > 0 ? ` | Temp: PKR ${fmtRateQty(option.pro_temp_cost_price)}` : ''}
                               </Typography>
                             )}
@@ -8299,6 +8299,20 @@ function SalesPageContent() {
                     inputProps={{ step: 'any' }}
                     id="sale-rate-input"
                     title="Press Ctrl+L to fetch last rate charged to this customer"
+                    error={Boolean(
+                      formSelectedProduct &&
+                      parseFloat(productFormData.rate || 0) > 0 &&
+                      getProductCostPrice(formSelectedProduct, productFormData.is_tempered) > 0 &&
+                      parseFloat(productFormData.rate || 0) < getProductCostPrice(formSelectedProduct, productFormData.is_tempered)
+                    )}
+                    helperText={
+                      formSelectedProduct &&
+                      parseFloat(productFormData.rate || 0) > 0 &&
+                      getProductCostPrice(formSelectedProduct, productFormData.is_tempered) > 0 &&
+                      parseFloat(productFormData.rate || 0) < getProductCostPrice(formSelectedProduct, productFormData.is_tempered)
+                        ? `⚠️ Below ${productFormData.is_tempered ? 'Temp' : 'Simple'} cost (${fmtRateQty(getProductCostPrice(formSelectedProduct, productFormData.is_tempered))})`
+                        : undefined
+                    }
                     onKeyDown={(e) => {
                       if ((e.ctrlKey || e.metaKey) && (e.key === 'l' || e.key === 'L' || e.code === 'KeyL')) {
                         e.preventDefault();
@@ -9230,7 +9244,7 @@ function SalesPageContent() {
                                     )}
                                     {belowCost ? (
                                       <Typography variant="caption" sx={{ color: '#dc2626', display: 'block', mt: 0.25, fontWeight: 600, whiteSpace: 'normal', lineHeight: 1.3 }}>
-                                        ⚠️ Below cost ({fmtRateQty(cp)})
+                                        ⚠️ Below {product.is_tempered ? 'Temp' : 'Simple'} cost ({fmtRateQty(cp)})
                                       </Typography>
                                     ) : null}
                                   </Box>

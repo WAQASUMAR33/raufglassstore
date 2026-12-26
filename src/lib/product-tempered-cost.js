@@ -48,73 +48,103 @@ export async function updateProductTempCostPrice(db, proId, tempCostRate) {
 }
 
 /**
- * Fetch a map of { pro_id -> pro_temp_cost_price } for a list of product IDs.
- * Reads `products.pro_temp_cost_price` first, and for any product still NULL/0,
- * falls back to the latest confirmed `purchase_details.cost_rate` where `is_tempered = 1` (or `temper_amount > 0`).
+ * Queries the latest confirmed non-return `purchase_details` records to obtain BOTH:
+ * - `simpleMap`: latest cost_rate for Simple (non-tempered) purchases (`is_tempered = 0 AND temper_amount <= 0`)
+ * - `tempMap`: latest cost_rate for Tempered purchases (`is_tempered = 1 OR temper_amount > 0`)
+ *
+ * Ordered by `purchases.created_at DESC, purchase_details.pur_detail_id DESC` so the exact latest
+ * purchase record always wins for each stock type independently.
  */
-export async function getProductTempCostMap(client = defaultPrisma, proIds = null) {
+export async function getLatestPurchaseCostRatesMap(client = defaultPrisma, proIds = null) {
   const db = client || defaultPrisma;
   await ensureProductTempCostColumn(db);
 
-  const map = new Map();
+  const simpleMap = new Map();
+  const tempMap = new Map();
+
   const ids = Array.isArray(proIds)
     ? [...new Set(proIds.map((id) => parseInt(id, 10)).filter((id) => Number.isFinite(id) && id > 0))]
     : null;
 
-  if (Array.isArray(ids) && ids.length === 0) return map;
+  if (Array.isArray(ids) && ids.length === 0) {
+    return { simpleMap, tempMap };
+  }
 
+  // 1. Primary source of truth: latest confirmed non-return purchase_details records
   try {
-    const whereSql = ids ? `WHERE pro_id IN (${ids.join(',')})` : '';
-    const rows = await db.$queryRawUnsafe(
-      `SELECT pro_id, pro_temp_cost_price FROM products ${whereSql}`
-    );
+    const proFilterSql = ids ? `AND pd.pro_id IN (${ids.join(',')})` : '';
+    const rows = await db.$queryRawUnsafe(`
+      SELECT
+        pd.pro_id,
+        pd.cost_rate,
+        pd.unit_rate,
+        pd.temper_amount,
+        pd.is_tempered
+      FROM purchase_details pd
+      INNER JOIN purchases p ON p.pur_id = pd.pur_id
+      WHERE COALESCE(p.purchase_status, 'CONFIRMED') <> 'PENDING'
+        ${proFilterSql}
+      ORDER BY p.created_at DESC, pd.pur_detail_id DESC
+    `);
+
     for (const r of rows || []) {
       const pid = Number(r.pro_id);
-      const val = parseFloat(r.pro_temp_cost_price || 0);
-      if (Number.isFinite(val) && val > 0) {
-        map.set(pid, Number(val.toFixed(2)));
+      const isTemp = Number(r.is_tempered) === 1 || parseFloat(r.temper_amount || 0) > 0;
+      const explicitCost = parseFloat(r.cost_rate || 0);
+      const fallbackCost = (parseFloat(r.unit_rate || 0) || 0) + (parseFloat(r.temper_amount || 0) || 0);
+      const effectiveCost = explicitCost > 0 ? explicitCost : fallbackCost;
+
+      if (!Number.isFinite(effectiveCost) || effectiveCost <= 0) continue;
+
+      if (isTemp) {
+        if (!tempMap.has(pid)) {
+          tempMap.set(pid, Number(effectiveCost.toFixed(2)));
+        }
+      } else {
+        if (!simpleMap.has(pid)) {
+          simpleMap.set(pid, Number(effectiveCost.toFixed(2)));
+        }
       }
     }
   } catch (err) {
-    console.warn('⚠️ Failed reading products.pro_temp_cost_price:', err?.message);
+    console.warn('⚠️ Failed reading latest purchase_details cost rates:', err?.message);
   }
 
-  // Fallback for products purchased as tempered before pro_temp_cost_price column existed
+  // 2. Fallback for tempered cost rate from products.pro_temp_cost_price if no tempered purchase row was found
   try {
-    const missingIds = ids ? ids.filter((id) => !map.has(id)) : null;
-    if (!missingIds || missingIds.length > 0) {
-      const filterSql = missingIds ? `AND pd.pro_id IN (${missingIds.join(',')})` : '';
-      const pdRows = await db.$queryRawUnsafe(`
-        SELECT pd.pro_id, pd.cost_rate
-        FROM purchase_details pd
-        INNER JOIN (
-          SELECT pd2.pro_id, MAX(pd2.pur_detail_id) AS max_id
-          FROM purchase_details pd2
-          INNER JOIN purchases p2 ON p2.pur_id = pd2.pur_id
-          WHERE (pd2.is_tempered = 1 OR COALESCE(pd2.temper_amount, 0) > 0)
-            AND COALESCE(pd2.cost_rate, 0) > 0
-            AND COALESCE(p2.purchase_status, 'CONFIRMED') <> 'PENDING'
-          GROUP BY pd2.pro_id
-        ) latest ON latest.max_id = pd.pur_detail_id
-        WHERE 1=1 ${filterSql}
-      `);
-      for (const r of pdRows || []) {
+    const missingTempIds = ids ? ids.filter((id) => !tempMap.has(id)) : null;
+    if (!missingTempIds || missingTempIds.length > 0) {
+      const whereSql = missingTempIds ? `WHERE pro_id IN (${missingTempIds.join(',')})` : '';
+      const prodRows = await db.$queryRawUnsafe(
+        `SELECT pro_id, pro_temp_cost_price FROM products ${whereSql}`
+      );
+      for (const r of prodRows || []) {
         const pid = Number(r.pro_id);
-        const val = parseFloat(r.cost_rate || 0);
-        if (!map.has(pid) && Number.isFinite(val) && val > 0) {
-          map.set(pid, Number(val.toFixed(2)));
+        const val = parseFloat(r.pro_temp_cost_price || 0);
+        if (!tempMap.has(pid) && Number.isFinite(val) && val > 0) {
+          tempMap.set(pid, Number(val.toFixed(2)));
         }
       }
     }
   } catch (_) {
-    // Ignore if purchase_details doesn't have is_tempered/cost_rate yet on fresh DB
+    // Ignore if column unavailable
   }
 
-  return map;
+  return { simpleMap, tempMap };
 }
 
 /**
- * Attach `pro_temp_cost_price` onto an array (or single) product object.
+ * Fetch a map of { pro_id -> pro_temp_cost_price } from latest tempered purchase records.
+ */
+export async function getProductTempCostMap(client = defaultPrisma, proIds = null) {
+  const { tempMap } = await getLatestPurchaseCostRatesMap(client, proIds);
+  return tempMap;
+}
+
+/**
+ * Attach exact latest purchase cost rates onto an array (or single) product object:
+ * - `pro_simple_cost_price` & `pro_cost_price`: latest confirmed Simple purchase cost_rate (fallback to stored products.pro_cost_price)
+ * - `pro_temp_cost_price`: latest confirmed Tempered purchase cost_rate (fallback to stored products.pro_temp_cost_price, or 0)
  */
 export async function attachTempCostToProducts(client, products) {
   if (!products) return products;
@@ -123,14 +153,19 @@ export async function attachTempCostToProducts(client, products) {
   if (list.length === 0) return products;
 
   const proIds = list.map((p) => p?.pro_id).filter(Boolean);
-  const tempMap = await getProductTempCostMap(client, proIds);
+  const { simpleMap, tempMap } = await getLatestPurchaseCostRatesMap(client, proIds);
 
   const enriched = list.map((p) => {
     if (!p) return p;
     const pid = Number(p.pro_id);
+    const storedSimple = parseFloat(p.pro_cost_price ?? 0) || 0;
+    const latestSimple = simpleMap.get(pid);
+    const simpleCost = latestSimple != null && latestSimple > 0 ? latestSimple : storedSimple;
     const tempCost = tempMap.get(pid) ?? 0;
     return {
       ...p,
+      pro_cost_price: simpleCost,
+      pro_simple_cost_price: simpleCost,
       pro_temp_cost_price: tempCost,
     };
   });
@@ -140,13 +175,13 @@ export async function attachTempCostToProducts(client, products) {
 
 /**
  * Pure helper (client/server safe) to resolve exact cost price for a product based on isTempered flag.
- * - Tempered (true / 1): pro_temp_cost_price (fallback to pro_cost_price if no tempered purchase rate exists yet)
- * - Simple (false / 0): pro_cost_price
+ * - Tempered (true / 1): pro_temp_cost_price from latest Tempered purchase (fallback to simple cost rate if never purchased as tempered)
+ * - Simple (false / 0): pro_simple_cost_price / pro_cost_price from latest Simple purchase
  */
 export function resolveProductCostRate(product, isTempered = false) {
   if (!product) return 0;
   const tempFlag = isTempered === true || Number(isTempered) === 1;
-  const simpleCost = parseFloat(product.pro_cost_price ?? product.cost_price ?? 0) || 0;
+  const simpleCost = parseFloat(product.pro_simple_cost_price ?? product.pro_cost_price ?? product.cost_price ?? 0) || 0;
   if (tempFlag) {
     const tempCost = parseFloat(product.pro_temp_cost_price ?? product.temp_cost_price ?? 0) || 0;
     if (tempCost > 0) return tempCost;

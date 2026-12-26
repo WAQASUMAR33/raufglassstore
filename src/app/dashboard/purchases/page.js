@@ -5107,8 +5107,9 @@ function PurchasesPageContent() {
                           onFocus={(e) => e.target.select()}
                           onBlur={async (e) => {
                             const newCost = parseFloat(e.target.value || 0);
-                            if (selectedProduct) {
-                              setProducts(prev => prev.map(p => p.pro_id === selectedProduct.pro_id ? { ...p, pro_cost_price: newCost } : p));
+                            const isTempEntry = parseFloat(productFormData.temper_amount || 0) > 0 || Number(productFormData.is_tempered) === 1;
+                            if (selectedProduct && !isTempEntry && newCost > 0) {
+                              setProducts(prev => prev.map(p => p.pro_id === selectedProduct.pro_id ? { ...p, pro_cost_price: newCost, pro_simple_cost_price: newCost } : p));
                               try {
                                 await fetch('/api/products', {
                                   method: 'PUT',
