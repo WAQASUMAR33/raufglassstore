@@ -17,6 +17,20 @@ const SPECIAL_ACCOUNTS_CACHE_TTL_MS = 10 * 60_000;
 const saleLog = () => { };
 let specialAccountsCache = { data: null, expiresAt: 0 };
 
+function parseReferenceChargeTags(referenceStr) {
+  const ref = String(referenceStr || '');
+  const hwMatch = ref.match(/\[Hardware:\s*(?:Rs\.?\s*)?([0-9.]+)\]/i);
+  const fitAmtMatch = ref.match(/\[Fitter\s+Amount:\s*(?:Rs\.?\s*)?([0-9.]+)\]/i);
+  const fitTagMatch = ref.match(/\[Fitter:\s*[^\]]*\(\s*Rs\.?\s*([0-9.]+)\s*\)\s*\]/i);
+  const fitDirectMatch = ref.match(/\[Fitter:\s*(?:Rs\.?\s*)?([0-9.]+)\]/i);
+  const hardware = hwMatch ? (parseFloat(hwMatch[1]) || 0) : 0;
+  const fitter =
+    (fitAmtMatch ? (parseFloat(fitAmtMatch[1]) || 0) : 0) ||
+    (fitTagMatch ? (parseFloat(fitTagMatch[1]) || 0) : 0) ||
+    (fitDirectMatch ? (parseFloat(fitDirectMatch[1]) || 0) : 0);
+  return { hardware, fitter };
+}
+
 let saleDetailTemperedChecked = false;
 async function ensureSaleDetailTemperedColumn(client = prisma) {
   if (saleDetailTemperedChecked) return true;
@@ -852,8 +866,11 @@ export async function GET(request) {
             description: entry.details
           }));
 
-        const hardwareAmount = hardwareLedgerEntries.reduce((sum, e) => sum + parseFloat(e.credit_amount || 0), 0);
-        const fitterTotalAmount = fitterDetails.reduce((sum, f) => sum + f.amount, 0);
+        const refCharges = parseReferenceChargeTags(sale.reference || sale.notes);
+        const hardwareLedgerTotal = hardwareLedgerEntries.reduce((sum, e) => sum + parseFloat(e.credit_amount || 0), 0);
+        const fitterLedgerTotal = fitterDetails.reduce((sum, f) => sum + f.amount, 0);
+        const hardwareAmount = hardwareLedgerTotal > 0 ? hardwareLedgerTotal : refCharges.hardware;
+        const fitterTotalAmount = fitterLedgerTotal > 0 ? fitterLedgerTotal : refCharges.fitter;
 
         let previousCustomerBalance = 0;
         try {
@@ -1048,8 +1065,11 @@ export async function GET(request) {
               description: entry.details
             }));
 
-          const hardwareAmountFallback = hardwareLedgerEntries.reduce((sum, e) => sum + parseFloat(e.credit_amount || 0), 0);
-          const fitterTotalAmountFallback = fitterDetailsFallback.reduce((sum, f) => sum + f.amount, 0);
+          const refChargesFallback = parseReferenceChargeTags(sale[0].reference || sale[0].notes);
+          const hardwareLedgerFallback = hardwareLedgerEntries.reduce((sum, e) => sum + parseFloat(e.credit_amount || 0), 0);
+          const fitterLedgerFallback = fitterDetailsFallback.reduce((sum, f) => sum + f.amount, 0);
+          const hardwareAmountFallback = hardwareLedgerFallback > 0 ? hardwareLedgerFallback : refChargesFallback.hardware;
+          const fitterTotalAmountFallback = fitterLedgerFallback > 0 ? fitterLedgerFallback : refChargesFallback.fitter;
 
           let previousCustomerBalance = 0;
           try {

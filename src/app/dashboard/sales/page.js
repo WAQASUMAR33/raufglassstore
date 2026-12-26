@@ -132,6 +132,60 @@ import {
 
 const INVOICE_STORE_PHONE_LINE = `Ph:- ${(COMPANY.phones || ['0302-2133218', '0347-7743218']).filter(Boolean).join(', ')}`;
 
+const parseLoadedBillCharges = (sourceBill = {}) => {
+  const rawRef = String(sourceBill?.reference || sourceBill?.notes || '');
+  const hwMatch = rawRef.match(/\[Hardware:\s*(?:Rs\.?\s*)?([0-9.]+)\]/i);
+  const fitAmtMatch = rawRef.match(/\[Fitter\s+Amount:\s*(?:Rs\.?\s*)?([0-9.]+)\]/i);
+  const fitTagMatch = rawRef.match(/\[Fitter:\s*[^\]]*\(\s*Rs\.?\s*([0-9.]+)\s*\)\s*\]/i);
+  const fitDirectMatch = rawRef.match(/\[Fitter:\s*(?:Rs\.?\s*)?([0-9.]+)\]/i);
+  const cutterAmtMatch = rawRef.match(/\[Cutter:\s*[^\]]*\(\s*Rs\.?\s*([0-9.]+)\s*\)\s*\]/i);
+  const dcMatch = rawRef.match(/\[DC:\s*([^\]]+)\]/i);
+
+  const fitterDetailsTotal = Array.isArray(sourceBill?.fitter_details)
+    ? sourceBill.fitter_details.reduce((s, f) => s + (parseFloat(f?.amount || 0) || 0), 0)
+    : 0;
+  const transportDetailsTotal = Array.isArray(sourceBill?.transport_details)
+    ? sourceBill.transport_details.reduce((s, t) => s + (parseFloat(t?.amount || 0) || 0), 0)
+    : 0;
+
+  const labour = parseFloat(sourceBill?.labour_charges ?? sourceBill?.labour ?? 0) || 0;
+  const discount = parseFloat(sourceBill?.discount ?? 0) || 0;
+  const deliveryCharges =
+    (parseFloat(sourceBill?.shipping_amount ?? sourceBill?.delivery_charges ?? 0) || 0) ||
+    transportDetailsTotal;
+  const fittingCharges =
+    (parseFloat(sourceBill?.fitting_charges ?? sourceBill?.fitter_amount ?? 0) || 0) ||
+    fitterDetailsTotal ||
+    (fitAmtMatch ? (parseFloat(fitAmtMatch[1]) || 0) : 0) ||
+    (fitTagMatch ? (parseFloat(fitTagMatch[1]) || 0) : 0) ||
+    (fitDirectMatch ? (parseFloat(fitDirectMatch[1]) || 0) : 0);
+  const hardware =
+    (parseFloat(sourceBill?.hardware_amount ?? sourceBill?.hardware ?? 0) || 0) ||
+    (hwMatch ? (parseFloat(hwMatch[1]) || 0) : 0);
+  const cutterAmount =
+    (parseFloat(sourceBill?.cutter_amount ?? sourceBill?.cutter_charges ?? 0) || 0) ||
+    (cutterAmtMatch ? (parseFloat(cutterAmtMatch[1]) || 0) : 0);
+  const dcNo = sourceBill?.dc_no || (dcMatch ? dcMatch[1].trim() : '');
+
+  const cleanedNotes = rawRef
+    .replace(/\s*\[Hardware:[^\]]*\]/gi, '')
+    .replace(/\s*\[Fitter(?:\s+Amount)?:[^\]]*\]/gi, '')
+    .replace(/\s*\[DC:[^\]]*\]/gi, '')
+    .replace(/\s*\[(?:Retail|Whole\s*sale)\]/gi, '')
+    .trim();
+
+  return {
+    labour,
+    discount,
+    deliveryCharges,
+    fittingCharges,
+    hardware,
+    cutterAmount,
+    dcNo,
+    cleanedNotes,
+  };
+};
+
 // Sale-page "below cost" check must use exact cost rate from latest purchase records:
 // - Tempered (isTempered = true/1) → pro_temp_cost_price (fallback to simple cost if not yet purchased as tempered)
 // - Simple (isTempered = false/0) → pro_simple_cost_price / pro_cost_price
@@ -943,20 +997,32 @@ function SalesPageContent() {
           // Map Products if available
           if (fullQuotation.sale_details && Array.isArray(fullQuotation.sale_details) && fullQuotation.sale_details.length > 0) {
             const mappedProducts = fullQuotation.sale_details.map((item, index) => {
-              const prod = item.product || products.find(p => p.pro_id === item.pro_id);
+              const prod = findCatalogProduct(products, item.pro_id) || item.product;
               const parsed = parseSizeDetails(item.size, prod, formulas);
               const sNo = item.serial_no || item.vehicle_no || (item.size ? item.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) || (index + 1);
+              const isTemp = Number(item.is_tempered) === 1 || item.is_tempered === true ? 1 : 0;
+              const isGeneral =
+                item.pro_id === 3 ||
+                prod?.pro_title?.toLowerCase().includes('general product') ||
+                /^(?:General:\s*|\[General:\s*)/i.test(String(item.size || '').trim());
+              const genMatch = String(item.size || '').trim().match(/^(?:General:\s*|\[General:\s*)([^\]\n]+)\]?/i);
+              let title = prod ? (prod.pro_title || prod.pro_name) : 'Unknown Product';
+              if (isGeneral && genMatch) {
+                title = genMatch[1].split(' - ')[0].trim() || title;
+              }
               return {
-                id: Date.now() + index,
+                id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
                 serial_no: sNo,
                 pro_id: item.pro_id,
-                pro_title: prod ? (prod.pro_title || prod.pro_name) : 'Unknown Product',
+                pro_title: title,
+                is_general: isGeneral,
+                is_tempered: isTemp,
                 product: prod,
                 quantity: parseFloat(item.qnty || 0),
                 rate: parseFloat(item.unit_rate || 0),
                 amount: parseFloat(item.total_amount || 0),
                 crate: prod ? (prod.pro_crate || '') : '',
-                cost_price: getProductCostPrice(prod),
+                cost_price: getProductCostPrice(prod, isTemp),
                 stock: 0,
                 storeid: fullQuotation.store_id || selectedStore?.storeid,
                 store_name: selectedStore ? selectedStore.store_name : 'Unknown',
@@ -968,23 +1034,72 @@ function SalesPageContent() {
             setProductTableData(mappedProducts);
           }
 
-          // Extract advance/already paid amount from order if applicable
-          const alreadyPaid = parseFloat(fullQuotation.advance_payment || fullQuotation.payment || fullQuotation.cash_payment || 0);
+          // Map Transport Options
+          if (fullQuotation.transport_details && Array.isArray(fullQuotation.transport_details)) {
+            const mappedTransport = fullQuotation.transport_details.map((item, index) => {
+              const account = transportAccounts.find(t => t.cus_id === item.account_id);
+              return {
+                id: Date.now() + index + 100,
+                name: account ? account.cus_name : (item.account?.cus_name || 'Unknown Account'),
+                amount: parseFloat(item.amount || 0) || 0,
+                accountId: item.account_id,
+                accountName: account ? account.cus_name : (item.account?.cus_name || 'Unknown Account')
+              };
+            });
+            setTransportOptions(mappedTransport);
+          } else {
+            setTransportOptions([]);
+          }
 
-          // Set payment data
+          // Map Fitter Options
+          if (fullQuotation.fitter_details && Array.isArray(fullQuotation.fitter_details)) {
+            const mappedFitter = fullQuotation.fitter_details.map((item, index) => {
+              const account = fitterAccounts.find(f => f.cus_id === item.account_id) || item.account;
+              return {
+                id: Date.now() + index + 200,
+                accountId: item.account_id,
+                accountName: account ? account.cus_name : 'Fitter Account',
+                amount: parseFloat(item.amount) || 0,
+                description: `Fitting Charges - ${account?.cus_name || 'Fitter'}`
+              };
+            });
+            setFitterOptions(mappedFitter);
+          } else {
+            setFitterOptions([]);
+          }
+
+          const isFromQuotation = String(fullQuotation.bill_type || '').toUpperCase() === 'QUOTATION';
+          const alreadyPaid = isFromQuotation
+            ? 0
+            : parseFloat(fullQuotation.advance_payment || fullQuotation.payment || fullQuotation.cash_payment || 0);
+          const charges = parseLoadedBillCharges(fullQuotation);
+          const refLabel = isFromQuotation ? `Ref Quotation #${quotationId}` : `Ref Order #${quotationId}`;
+
+          // Set payment & charges data (labour, fitter, discount, delivery, hardware)
           setPaymentData(prev => ({
             ...prev,
             advancePayment: alreadyPaid > 0 ? alreadyPaid : '',
             cash: '',
             bank: '',
             totalCashReceived: 0,
-            discount: parseFloat(fullQuotation.discount || 0) || '',
-            notes: fullQuotation.reference ? `${fullQuotation.reference} (Ref Order #${quotationId})` : `Ref Order #${quotationId}`,
-            isLoadedOrder: true
+            discount: charges.discount > 0 ? charges.discount : '',
+            labour: charges.labour > 0 ? charges.labour : '',
+            deliveryCharges: charges.deliveryCharges > 0 ? charges.deliveryCharges : '',
+            fittingCharges: charges.fittingCharges > 0 ? charges.fittingCharges : '',
+            hardware: charges.hardware > 0 ? charges.hardware : '',
+            cutterAmount: charges.cutterAmount > 0 ? charges.cutterAmount : '',
+            dcNo: charges.dcNo || prev.dcNo || '',
+            notes: charges.cleanedNotes ? `${charges.cleanedNotes} (${refLabel})` : refLabel,
+            isLoadedOrder: !isFromQuotation
           }));
 
-          setLoadedOrderId(parseInt(quotationId));
-          showSnackbar(`Order #${quotationId} details loaded. Save bill to complete conversion.`, 'info');
+          if (!isFromQuotation) {
+            setLoadedOrderId(parseInt(quotationId));
+            showSnackbar(`Order #${quotationId} details loaded. Save bill to complete conversion.`, 'info');
+          } else {
+            setLoadedOrderId(null);
+            showSnackbar(`Quotation #${quotationId} details and charges loaded.`, 'success');
+          }
         } catch (error) {
           console.error('Error loading quotation from URL:', error);
           showSnackbar('Failed to load quotation from URL', 'error');
@@ -3179,17 +3294,9 @@ function SalesPageContent() {
         setFitterOptions([]);
       }
 
-      // Set payment data
+      // Set payment & charges data (labour, fitter, discount, delivery, hardware)
       const alreadyPaid = parseFloat(fullOrder.advance_payment || fullOrder.payment || fullOrder.cash_payment || 0);
-      const labourCharges = parseFloat(fullOrder.labour_charges || fullOrder.labour || 0);
-
-      console.log('💼 Loading Payment Data:');
-      console.log('  Advance Payment:', alreadyPaid);
-      console.log('  Discount:', fullOrder.discount);
-      console.log('  Labour Charges (from labour_charges):', fullOrder.labour_charges);
-      console.log('  Labour Charges (from labour):', fullOrder.labour);
-      console.log('  Labour Charges (final):', labourCharges);
-      console.log('  Delivery Charges:', fullOrder.shipping_amount);
+      const charges = parseLoadedBillCharges(fullOrder);
 
       setPaymentData(prev => ({
         ...prev,
@@ -3197,12 +3304,14 @@ function SalesPageContent() {
         cash: '', // Clear cash received so user can enter new cash paid today
         bank: '',
         totalCashReceived: 0,
-        discount: parseFloat(fullOrder.discount || 0) || '', // Empty string if 0, so user knows they can edit
-        labour: labourCharges > 0 ? labourCharges : '', // Only set if > 0, otherwise empty string
-        deliveryCharges: parseFloat(fullOrder.shipping_amount || 0) || '', // Empty string if 0
-        fittingCharges: parseFloat(fullOrder.fitting_charges || fullOrder.fitter_amount || 0) || '',
-        hardware: parseFloat(fullOrder.hardware_amount || 0) || '',
-        notes: fullOrder.reference ? `${fullOrder.reference} (Ref Order #${fullOrder.sale_id})` : `Ref Order #${fullOrder.sale_id}`,
+        discount: charges.discount > 0 ? charges.discount : '',
+        labour: charges.labour > 0 ? charges.labour : '',
+        deliveryCharges: charges.deliveryCharges > 0 ? charges.deliveryCharges : '',
+        fittingCharges: charges.fittingCharges > 0 ? charges.fittingCharges : '',
+        hardware: charges.hardware > 0 ? charges.hardware : '',
+        cutterAmount: charges.cutterAmount > 0 ? charges.cutterAmount : '',
+        dcNo: charges.dcNo || prev.dcNo || '',
+        notes: charges.cleanedNotes ? `${charges.cleanedNotes} (Ref Order #${fullOrder.sale_id})` : `Ref Order #${fullOrder.sale_id}`,
         isLoadedOrder: true // Flag to indicate if this is a loaded order
       }));
 
@@ -3254,21 +3363,33 @@ function SalesPageContent() {
       // Map products
       if (fullQuotation.sale_details) {
         const mappedProducts = fullQuotation.sale_details.map((detail, index) => {
-          const prod = detail.product || products.find(p => p.pro_id === detail.pro_id);
+          const prod = findCatalogProduct(products, detail.pro_id) || detail.product;
           const parsed = parseSizeDetails(detail.size, prod, formulas);
           const sNo = detail.serial_no || detail.vehicle_no || (detail.size ? detail.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) || (index + 1);
+          const isTemp = Number(detail.is_tempered) === 1 || detail.is_tempered === true ? 1 : 0;
+          const isGeneral =
+            detail.pro_id === 3 ||
+            prod?.pro_title?.toLowerCase().includes('general product') ||
+            /^(?:General:\s*|\[General:\s*)/i.test(String(detail.size || '').trim());
+          const genMatch = String(detail.size || '').trim().match(/^(?:General:\s*|\[General:\s*)([^\]\n]+)\]?/i);
+          let title = prod?.pro_title || prod?.pro_name || detail.pro_title || 'Unknown Product';
+          if (isGeneral && genMatch) {
+            title = genMatch[1].split(' - ')[0].trim() || title;
+          }
           return {
-            id: Date.now() + index + Math.random(),
+            id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
             serial_no: sNo,
             pro_id: detail.pro_id,
-            pro_title: prod?.pro_title || prod?.pro_name || detail.pro_title || 'Unknown Product',
+            pro_title: title,
+            is_general: isGeneral,
+            is_tempered: isTemp,
             product: prod,
             storeid: selectedStore?.storeid,
             store_name: selectedStore?.store_name || 'Store',
             quantity: parseFloat(detail.qnty) || 0,
             rate: parseFloat(detail.unit_rate) || 0,
             amount: parseFloat(detail.total_amount) || 0,
-            cost_price: getProductCostPrice(prod),
+            cost_price: getProductCostPrice(prod, isTemp),
             ...parsed,
             size: detail.size || '',
             stock: 0,
@@ -3278,8 +3399,59 @@ function SalesPageContent() {
         setProductTableData(mappedProducts);
       }
 
+      // Map Transport & Fitter options if present on quotation
+      if (fullQuotation.transport_details && Array.isArray(fullQuotation.transport_details)) {
+        setTransportOptions(fullQuotation.transport_details.map((item, index) => {
+          const account = transportAccounts.find(t => t.cus_id === item.account_id);
+          return {
+            id: Date.now() + index + 100,
+            name: account ? account.cus_name : (item.account?.cus_name || 'Unknown Account'),
+            amount: parseFloat(item.amount || 0) || 0,
+            accountId: item.account_id,
+            accountName: account ? account.cus_name : (item.account?.cus_name || 'Unknown Account')
+          };
+        }));
+      } else {
+        setTransportOptions([]);
+      }
+
+      if (fullQuotation.fitter_details && Array.isArray(fullQuotation.fitter_details)) {
+        setFitterOptions(fullQuotation.fitter_details.map((item, index) => {
+          const account = fitterAccounts.find(f => f.cus_id === item.account_id) || item.account;
+          return {
+            id: Date.now() + index + 200,
+            accountId: item.account_id,
+            accountName: account ? account.cus_name : 'Fitter Account',
+            amount: parseFloat(item.amount) || 0,
+            description: `Fitting Charges - ${account?.cus_name || 'Fitter'}`
+          };
+        }));
+      } else {
+        setFitterOptions([]);
+      }
+
+      // Load all charges from quotation (labour, fitter, discount, delivery, hardware)
+      const qCharges = parseLoadedBillCharges(fullQuotation);
+      setPaymentData(prev => ({
+        ...prev,
+        advancePayment: '',
+        cash: '',
+        bank: '',
+        totalCashReceived: 0,
+        discount: qCharges.discount > 0 ? qCharges.discount : '',
+        labour: qCharges.labour > 0 ? qCharges.labour : '',
+        deliveryCharges: qCharges.deliveryCharges > 0 ? qCharges.deliveryCharges : '',
+        fittingCharges: qCharges.fittingCharges > 0 ? qCharges.fittingCharges : '',
+        hardware: qCharges.hardware > 0 ? qCharges.hardware : '',
+        cutterAmount: qCharges.cutterAmount > 0 ? qCharges.cutterAmount : '',
+        dcNo: qCharges.dcNo || prev.dcNo || '',
+        notes: qCharges.cleanedNotes ? `${qCharges.cleanedNotes} (Ref Quotation #${fullQuotation.sale_id})` : `Ref Quotation #${fullQuotation.sale_id}`,
+        isLoadedOrder: false
+      }));
+
+      setLoadedOrderId(null);
       setLoadQuotationDialogOpen(false);
-      showSnackbar('Quotation loaded successfully', 'success');
+      showSnackbar('Quotation loaded successfully with all charges', 'success');
 
     } catch (error) {
       console.error('Error loading quotation:', error);
@@ -3596,7 +3768,7 @@ function SalesPageContent() {
         return;
       }
 
-      const hardwareAmt = parseFloat(paymentData.hardwareAmount) || 0;
+      const hardwareAmt = parseFloat(paymentData.hardware || paymentData.hardwareAmount || 0) || 0;
       if (productTableData.length === 0 && hardwareAmt <= 0) {
         showSnackbar('Please add at least one product or enter a hardware amount', 'error');
         return;
@@ -6096,18 +6268,54 @@ function SalesPageContent() {
         setProductTableData(mappedOrderProducts);
       }
 
-      // 4. Set Payment Data (Notes, Discount, etc.)
+      // 3b. Map Transport & Fitter options if present
+      if (orderData.transport_details && Array.isArray(orderData.transport_details)) {
+        setTransportOptions(orderData.transport_details.map((item, index) => {
+          const account = transportAccounts.find(t => t.cus_id === item.account_id);
+          return {
+            id: Date.now() + index + 100,
+            name: account ? account.cus_name : (item.account?.cus_name || 'Unknown Account'),
+            amount: parseFloat(item.amount || 0) || 0,
+            accountId: item.account_id,
+            accountName: account ? account.cus_name : (item.account?.cus_name || 'Unknown Account')
+          };
+        }));
+      } else {
+        setTransportOptions([]);
+      }
+
+      if (orderData.fitter_details && Array.isArray(orderData.fitter_details)) {
+        setFitterOptions(orderData.fitter_details.map((item, index) => {
+          const account = fitterAccounts.find(f => f.cus_id === item.account_id) || item.account;
+          return {
+            id: Date.now() + index + 200,
+            accountId: item.account_id,
+            accountName: account ? account.cus_name : 'Fitter Account',
+            amount: parseFloat(item.amount) || 0,
+            description: `Fitting Charges - ${account?.cus_name || 'Fitter'}`
+          };
+        }));
+      } else {
+        setFitterOptions([]);
+      }
+
+      // 4. Set Payment & Charges Data (Labour, Fitter, Discount, Delivery, Hardware)
       const alreadyPaid = parseFloat(orderData.advance_payment || orderData.payment || orderData.cash_payment || 0);
+      const ordCharges = parseLoadedBillCharges(orderData);
       setPaymentData(prev => ({
         ...prev,
         advancePayment: alreadyPaid > 0 ? alreadyPaid : '', // Load already paid advance from order
         cash: '',
         bank: '',
         totalCashReceived: 0,
-        discount: parseFloat(orderData.discount) || 0,
-        notes: orderData.reference ? `${orderData.reference} (Ref Order #${orderData.sale_id})` : `Ref Order #${orderData.sale_id}`,
-        deliveryCharges: parseFloat(orderData.shipping_amount) || 0,
-        labour: parseFloat(orderData.labour_charges || orderData.labour || 0), // Load labour charges from order
+        discount: ordCharges.discount > 0 ? ordCharges.discount : '',
+        notes: ordCharges.cleanedNotes ? `${ordCharges.cleanedNotes} (Ref Order #${orderData.sale_id})` : `Ref Order #${orderData.sale_id}`,
+        deliveryCharges: ordCharges.deliveryCharges > 0 ? ordCharges.deliveryCharges : '',
+        labour: ordCharges.labour > 0 ? ordCharges.labour : '',
+        fittingCharges: ordCharges.fittingCharges > 0 ? ordCharges.fittingCharges : '',
+        hardware: ordCharges.hardware > 0 ? ordCharges.hardware : '',
+        cutterAmount: ordCharges.cutterAmount > 0 ? ordCharges.cutterAmount : '',
+        dcNo: ordCharges.dcNo || prev.dcNo || '',
         isLoadedOrder: true, // Mark as loaded order
         sourceOrderId: orderData.sale_id
       }));
