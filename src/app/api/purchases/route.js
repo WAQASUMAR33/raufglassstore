@@ -1524,19 +1524,18 @@ export async function POST(request) {
         });
         await Promise.all(storeStockUpdatePromises);
 
-        // Update product table sale rate (pro_sale_price), separate simple cost rate (pro_cost_price) vs tempered cost rate (pro_temp_cost_price), and purchase rate (pro_crate)
+        // Update product table cost rate (simple: pro_cost_price, tempered: pro_temp_cost_price) and purchase rate (pro_crate)
+        // Do NOT update sale rate (pro_sale_price) while saving a purchase record.
         // Skip rate updates for PENDING (Stock-In only) purchases until invoice rates are confirmed in Step 2
         if (!isPendingPurchase) {
           const productUpdatePromises = purchase_details.map(async (detail) => {
             const proId = safeParseInt(detail.pro_id, 0);
-            const saleRate = safeParseFloat(detail.unit_rate || detail.sale_rate || detail.pro_sale_price || detail.rate, 0);
             const costRate = safeParseFloat(detail.cost_rate || detail.original_cost_rate, 0);
             const purchaseRate = safeParseFloat(detail.crate != null && detail.crate !== '' ? detail.crate : 0, 0);
             const isTempered = resolvePurchaseDetailIsTempered(detail) === 1;
 
             if (proId > 0) {
               const updateData = {};
-              if (saleRate > 0) updateData.pro_sale_price = Number(saleRate.toFixed(2));
               // Keep Simple cost rate (pro_cost_price) and Tempered cost rate (pro_temp_cost_price) completely separate!
               if (costRate > 0 && !isTempered) updateData.pro_cost_price = Number(costRate.toFixed(2));
               if (purchaseRate > 0) updateData.pro_crate = Number(purchaseRate.toFixed(2));
@@ -2359,14 +2358,13 @@ export async function PUT(request) {
         if (!isPendingPurchase && (!detailsUnchanged || wasPending)) {
           for (const detail of purchase_details) {
             const proId = safeParseInt(detail.pro_id, 0);
-            const saleRate = safeParseFloat(detail.unit_rate || detail.sale_rate || detail.pro_sale_price || detail.rate, 0);
             const costRate = safeParseFloat(detail.cost_rate || detail.original_cost_rate, 0);
             const purchaseRate = safeParseFloat(detail.crate != null && detail.crate !== '' ? detail.crate : 0, 0);
             const isTempered = resolvePurchaseDetailIsTempered(detail) === 1;
 
             if (proId > 0) {
               const updateData = {};
-              if (saleRate > 0) updateData.pro_sale_price = Number(saleRate.toFixed(2));
+              // Do NOT update pro_sale_price while saving/updating a purchase record
               if (costRate > 0 && !isTempered) updateData.pro_cost_price = Number(costRate.toFixed(2));
               if (purchaseRate > 0) updateData.pro_crate = Number(purchaseRate.toFixed(2));
               const tempCostRate = (costRate > 0 && isTempered) ? Number(costRate.toFixed(2)) : null;
