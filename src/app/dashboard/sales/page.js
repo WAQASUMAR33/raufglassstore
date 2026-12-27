@@ -612,6 +612,19 @@ const SALE_ENTRY_ROW2_SX = {
   mb: 1.5,
 };
 
+const SALE_ENTRY_ROW2_DT_SX = {
+  display: 'grid',
+  gridTemplateColumns: {
+    xs: '1fr',
+    sm: 'repeat(2, minmax(0, 1fr))',
+    md: 'minmax(0, 1.65fr) 54px minmax(0, 0.56fr) minmax(0, 0.56fr) minmax(0, 0.38fr) minmax(0, 0.58fr) 68px 68px minmax(0, 0.78fr) minmax(0, 0.72fr) minmax(0, 0.68fr) minmax(0, 0.78fr) 42px',
+  },
+  gap: { xs: 1.25, md: 0.75 },
+  alignItems: 'end',
+  width: '100%',
+  mb: 1.5,
+};
+
 const SALE_DROPDOWN_LINE = '1px solid #c5c5c5';
 const SALE_CUSTOMER_DROPDOWN_GRID = '32px minmax(270px, 2.7fr) 110px minmax(100px, 1fr) 130px';
 
@@ -8309,7 +8322,7 @@ function SalesPageContent() {
 
 
               {/* Product Selection & Glass Dimension Row */}
-              <Box sx={SALE_ENTRY_ROW2_SX}>
+              <Box sx={isDirectTemperedMode ? SALE_ENTRY_ROW2_DT_SX : SALE_ENTRY_ROW2_SX}>
                 {/* SELECT PRODUCT */}
                 <Box sx={SALE_ENTRY_CELL_SX}>
                   <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.5 }}>
@@ -8615,19 +8628,19 @@ function SalesPageContent() {
                   />
                 </Box>
 
-                {/* DIRECT TEMPERED: COMPANY SIZE RETURNED (SQ FT) & COMPANY RATE */}
+                {/* DIRECT TEMPERED: C Size (Company Returned Sq Ft) & C Rate (Company Cost Rate) */}
                 {isDirectTemperedMode && (
                   <>
                     <Box sx={SALE_ENTRY_CELL_SX}>
-                      <Typography sx={{ ...SALE_ENTRY_LABEL_SX, color: '#6b21a8', fontWeight: 800 }}>
-                        COMP. SIZE (SQ FT)
+                      <Typography sx={{ ...SALE_ENTRY_LABEL_SX, color: '#6b21a8', fontWeight: 800, whiteSpace: 'nowrap' }}>
+                        C Size
                       </Typography>
                       <TextField
                         fullWidth
                         size="small"
                         type="number"
                         id="sale-company-qty-input"
-                        placeholder={productFormData.quantity ? String(productFormData.quantity) : 'Company SqFt'}
+                        placeholder={productFormData.quantity ? String(productFormData.quantity) : 'C Size'}
                         value={productFormData.company_qnty ?? ''}
                         onChange={(e) => setProductFormData((prev) => ({ ...prev, company_qnty: e.target.value }))}
                         onFocus={(e) => e.target.select()}
@@ -8645,21 +8658,21 @@ function SalesPageContent() {
                             bgcolor: '#faf5ff',
                             '& fieldset': { borderColor: '#a855f7' },
                           },
-                          '& .MuiInputBase-input': { fontWeight: 800, color: '#581c87' },
+                          '& .MuiInputBase-input': { fontWeight: 800, color: '#581c87', px: '6px !important', textAlign: 'center', fontSize: '0.84rem' },
                         }}
                       />
                     </Box>
 
                     <Box sx={SALE_ENTRY_CELL_SX}>
-                      <Typography sx={{ ...SALE_ENTRY_LABEL_SX, color: '#6b21a8', fontWeight: 800 }}>
-                        COMP. RATE (COST)
+                      <Typography sx={{ ...SALE_ENTRY_LABEL_SX, color: '#6b21a8', fontWeight: 800, whiteSpace: 'nowrap' }}>
+                        C Rate
                       </Typography>
                       <TextField
                         fullWidth
                         size="small"
                         type="number"
                         id="sale-company-rate-input"
-                        placeholder="Company Rate"
+                        placeholder="C Rate"
                         value={productFormData.company_rate ?? ''}
                         onChange={(e) => setProductFormData((prev) => ({ ...prev, company_rate: e.target.value }))}
                         onFocus={(e) => e.target.select()}
@@ -8677,7 +8690,7 @@ function SalesPageContent() {
                             bgcolor: '#faf5ff',
                             '& fieldset': { borderColor: '#a855f7' },
                           },
-                          '& .MuiInputBase-input': { fontWeight: 800, color: '#581c87' },
+                          '& .MuiInputBase-input': { fontWeight: 800, color: '#581c87', px: '6px !important', textAlign: 'center', fontSize: '0.84rem' },
                         }}
                       />
                     </Box>
@@ -9272,8 +9285,8 @@ function SalesPageContent() {
                       <TableCell sx={{ fontWeight: 'bold', py: 1, color: 'white', width: 95 }} align="center">Qty (Sq Ft)</TableCell>
                       {isDirectTemperedMode && (
                         <>
-                          <TableCell sx={{ fontWeight: 'bold', py: 1, color: '#f3e8ff !important', bgcolor: '#6b21a8 !important', width: 105 }} align="center">Comp Qty (SqFt)</TableCell>
-                          <TableCell sx={{ fontWeight: 'bold', py: 1, color: '#f3e8ff !important', bgcolor: '#6b21a8 !important', width: 95 }} align="right">Comp Rate</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', py: 1, color: '#f3e8ff !important', bgcolor: '#6b21a8 !important', width: 78, whiteSpace: 'nowrap' }} align="center">C Size</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', py: 1, color: '#f3e8ff !important', bgcolor: '#6b21a8 !important', width: 74, whiteSpace: 'nowrap' }} align="right">C Rate</TableCell>
                         </>
                       )}
                       <TableCell sx={{ fontWeight: 'bold', py: 1, color: 'white', minWidth: 140 }}>Ad On&apos;s</TableCell>
@@ -9649,12 +9662,12 @@ function SalesPageContent() {
                                       setActiveRowId(product.id);
                                     }}
                                     sx={{
-                                      width: 88,
+                                      width: 70,
                                       '& .MuiInputBase-input': {
-                                        padding: '5px 6px',
+                                        padding: '5px 4px',
                                         textAlign: 'center',
                                         fontWeight: 800,
-                                        fontSize: '0.88rem',
+                                        fontSize: '0.85rem',
                                         color: '#581c87',
                                         bgcolor: '#faf5ff',
                                         borderRadius: '4px',
@@ -9675,12 +9688,12 @@ function SalesPageContent() {
                                       setActiveRowId(product.id);
                                     }}
                                     sx={{
-                                      width: 84,
+                                      width: 68,
                                       '& .MuiInputBase-input': {
-                                        padding: '5px 6px',
+                                        padding: '5px 4px',
                                         textAlign: 'right',
                                         fontWeight: 800,
-                                        fontSize: '0.88rem',
+                                        fontSize: '0.85rem',
                                         color: '#581c87',
                                         bgcolor: '#faf5ff',
                                         borderRadius: '4px',
