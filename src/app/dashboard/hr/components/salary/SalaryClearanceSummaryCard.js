@@ -12,6 +12,8 @@ export default function SalaryClearanceSummaryCard({
   payroll,
   month,
   year,
+  onToggleCurrentSalary,
+  onToggleDeductAdvance,
   onToggleDeductOwed,
 }) {
   return (
@@ -24,6 +26,8 @@ export default function SalaryClearanceSummaryCard({
       fmtAmt={fmtAmt}
       periodLabel={periodLabel}
       compact
+      onToggleCurrentSalary={onToggleCurrentSalary}
+      onToggleDeductAdvance={onToggleDeductAdvance}
       onToggleDeductOwed={onToggleDeductOwed}
     />
   );

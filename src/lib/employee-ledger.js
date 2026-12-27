@@ -367,20 +367,24 @@ export async function recordEmployeePayrollSalaryPayment(db, {
 
   const parts = [`Salary clearance ${month}/${year} — ${empName || 'Employee'}`];
   const net = parseFloat(netSalary || 0);
-  const paid = parseFloat(totalPayable || 0);
+  const due = parseFloat(totalPayable || 0);
   const cash = parseFloat(cashAmount || 0);
   const bank = parseFloat(bankAmount || 0);
+  const paidNow = Math.round((cash + bank) * 100) / 100;
+  const shifted = Math.max(0, Math.round((due - paidNow) * 100) / 100);
   const recovered = parseFloat(advanceRecovered || 0);
   const advWith = parseFloat(advanceWithSalary || 0);
   if (net > 0) parts.push(`Month net Rs ${net.toFixed(2)}`);
-  if (recovered > 0) parts.push(`Advance recovered Rs ${recovered.toFixed(2)}`);
+  if (recovered > 0) parts.push(`Advance/owe recovered Rs ${recovered.toFixed(2)}`);
   if (advWith > 0) parts.push(`Advance with salary Rs ${advWith.toFixed(2)}`);
-  if (paid > 0) parts.push(`Total paid Rs ${paid.toFixed(2)}`);
+  if (paidNow > 0) parts.push(`Paid now Rs ${paidNow.toFixed(2)}`);
+  if (shifted > 0.009) parts.push(`Shifted to account Rs ${shifted.toFixed(2)}`);
   if (cash > 0 && bank > 0) parts.push(`Cash Rs ${cash.toFixed(2)} · Bank Rs ${bank.toFixed(2)}`);
   else if (cash > 0) parts.push(`Paid cash Rs ${cash.toFixed(2)}`);
   else if (bank > 0) parts.push(`Paid bank Rs ${bank.toFixed(2)}`);
+  else if (shifted > 0.009) parts.push('Full amount shifted to employee balance');
   if (paymentReference) parts.push(`Ref: ${paymentReference}`);
-  parts.push(`Finance bill ${payrollLedgerBillNo(pid)}`);
+  if (paidNow > 0) parts.push(`Finance bill ${payrollLedgerBillNo(pid)}`);
 
   await appendEmployeeLedgerEntry(db, {
     branchId,
@@ -789,7 +793,7 @@ export async function recordEmployeePayrollUnderpaidCarry(db, {
     empId,
     trnx_type: 'SALARY_UNDERPAID',
     bill_no: bill,
-    details: `Salary underpaid (carried) ${month}/${year} — ${empName || 'Employee'} · Rs ${amt.toFixed(2)}`,
+    details: `Salary shifted to account ${month}/${year} — ${empName || 'Employee'} · Rs ${amt.toFixed(2)}`,
     debit_amount: 0,
     credit_amount: amt,
   });

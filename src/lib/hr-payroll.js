@@ -359,71 +359,124 @@ export function resolveMonthAttDedDisplay(row = {}, tabMonth, tabYear) {
   return Math.round((excessAbs + excessLeave) * perDay * 100) / 100;
 }
 
+function safeNum(v, fallback = 0) {
+  if (v === '' || v === null || v === undefined) return fallback;
+  const n = parseFloat(v);
+  return Number.isNaN(n) ? fallback : n;
+}
+
+/**
+ * Split employee balance cleanly into pending salary advances vs non-advance account balance,
+ * avoiding double-counting advances that are already posted to employee_ledger.
+ */
+export function splitEmployeeClearanceBalances({
+  signedClosing = 0,
+  pendingAdvanceTotal = 0,
+  nonAdvanceBalance = null,
+} = {}) {
+  const signed = Math.round(safeNum(signedClosing, 0) * 100) / 100;
+  const pendingAdv = Math.max(0, Math.round(safeNum(pendingAdvanceTotal, 0) * 100) / 100);
+  let otherSigned;
+  if (nonAdvanceBalance !== null && nonAdvanceBalance !== undefined && nonAdvanceBalance !== '' && !Number.isNaN(parseFloat(nonAdvanceBalance))) {
+    otherSigned = Math.round(parseFloat(nonAdvanceBalance) * 100) / 100;
+  } else if (pendingAdv > 0.009) {
+    // Pending advances are posted as DEBIT on employee_ledger when synced.
+    // If ledger has positive or negative balance reflecting them, subtract pendingAdv;
+    // if ledger is strictly 0 while pendingAdv > 0 (unsynced legacy row), other balance is 0.
+    if (Math.abs(signed) < 0.009) {
+      otherSigned = 0;
+    } else {
+      otherSigned = Math.round((signed - pendingAdv) * 100) / 100;
+    }
+  } else {
+    otherSigned = signed;
+  }
+
+  return {
+    signedClosing: signed,
+    advanceAmount: pendingAdv,
+    otherSigned,
+    employeeOwesOther: Math.max(0, otherSigned),
+    companyOwesEmployee: Math.max(0, -otherSigned),
+  };
+}
+
 /** Project employee ledger (+ owes / − company owes) after this clearance. */
 export function previewEmployeeLedgerAfterClearance({
   signedClosing = 0,
   advanceAppliedThisMonth = 0,
   advanceWithSalary = 0,
   ledgerPayableCredit = 0,
+  shiftedToBalance = 0,
 } = {}) {
-  let after = parseFloat(signedClosing || 0);
-  after -= parseFloat(advanceAppliedThisMonth || 0);
-  if (parseFloat(ledgerPayableCredit || 0) > 0.009) {
-    after += parseFloat(ledgerPayableCredit);
+  let after = safeNum(signedClosing, 0);
+  after -= safeNum(advanceAppliedThisMonth, 0);
+  if (safeNum(ledgerPayableCredit, 0) > 0.009) {
+    after += safeNum(ledgerPayableCredit, 0);
   }
-  after += parseFloat(advanceWithSalary || 0);
+  after += safeNum(advanceWithSalary, 0);
+  if (safeNum(shiftedToBalance, 0) > 0.009) {
+    after -= safeNum(shiftedToBalance, 0);
+  }
   return Math.round(after * 100) / 100;
 }
 
 /**
- * Salary clearance preview — calculates pay according to the simplified formula:
- * Per Day = Salary ÷ Total Days
- * Worked Days = Total Days − Leaves
- * Gross Earned = Per Day × Worked Days
- * Month Net = Gross Earned + Bonus − Other Deduction − Advance
- * Grand Total = Month Net + Previous Balance + Advance With Salary + Ledger Credit
+ * Salary clearance preview — supports independent checkboxes for:
+ * 1. Current Salary (include_current_salary)
+ * 2. Advance Amount (deduct_advance_amount)
+ * 3. Owe / Account Balance (deduct_owed_amount)
+ * Plus Partial Pay with remaining shifted to employee account balance.
  */
 export function previewClearancePayroll(row, form = {}, tabMonth, tabYear) {
   if (!row) return null;
   const m = parseInt(row.month ?? tabMonth, 10);
   const y = parseInt(row.year ?? tabYear, 10);
-  const openingBal = parseFloat(row.employee_opening_balance ?? row.employee?.opening_balance ?? 0);
+  const openingBal = safeNum(row.employee_opening_balance ?? row.employee?.opening_balance, 0);
   const ledgerLoaded = row.employee_ledger_closing != null
+    && row.employee_ledger_closing !== ''
     && !Number.isNaN(parseFloat(row.employee_ledger_closing));
   const signedClosing = ledgerLoaded
     ? resolveEmployeeReceivableBalance(row.employee_ledger_closing, openingBal)
     : resolveEmployeeReceivableBalance(0, openingBal);
-  const pendingSum = parseFloat(row.advance_previous || 0) + parseFloat(row.advance_this_month || 0);
+  const pendingSum = Math.round((safeNum(row.advance_previous, 0) + safeNum(row.advance_this_month, 0)) * 100) / 100;
   const accountRecovery = ledgerLoaded
     ? resolvePayrollAdvanceDeduction(row.employee_ledger_closing, openingBal, pendingSum)
-    : parseFloat(row.advance_deduction ?? 0)
+    : safeNum(row.advance_deduction, 0)
       || resolvePayrollAdvanceDeduction(0, openingBal, pendingSum);
-  const { addToPayable: ledgerPayableCredit } = splitEmployeeLedgerForPayroll(signedClosing);
+
+  const balanceParts = splitEmployeeClearanceBalances({
+    signedClosing,
+    pendingAdvanceTotal: pendingSum,
+    nonAdvanceBalance: row.non_advance_ledger_balance,
+  });
 
   const snap = row.clearance_snapshot;
   if (row.status === 'PAID' && snap) {
-    const monthNet = parseFloat(snap.month_net ?? row.net_salary ?? 0);
-    const grandTotal = parseFloat(snap.total_payable ?? snap.amount_paid ?? row.total_payable ?? monthNet);
-    const grossEarned = parseFloat(snap.month_gross_earned ?? row.gross_earned ?? monthNet);
-    const advanceAppliedThisMonth = parseFloat(snap.advance_settled_on_ledger ?? snap.advance_this_month ?? row.advance_deduction ?? 0);
-    const prevBal = parseFloat(snap.previous_balance ?? row.previous_balance ?? 0);
-    const advanceWithSalary = parseFloat(snap.advance_with_salary ?? row.advance_with_salary ?? 0);
+    const monthNet = safeNum(snap.month_net ?? row.net_salary, 0);
+    const grandTotal = safeNum(snap.total_payable ?? snap.amount_paid ?? row.total_payable, monthNet);
+    const grossEarned = safeNum(snap.month_gross_earned ?? row.gross_earned, monthNet);
+    const advanceAppliedThisMonth = safeNum(snap.advance_settled_on_ledger, 0) + safeNum(snap.opening_balance_recovered, 0)
+      || safeNum(snap.advance_this_month ?? row.advance_deduction, 0);
+    const prevBal = safeNum(snap.previous_balance ?? row.previous_balance, 0);
+    const advanceWithSalary = safeNum(snap.advance_with_salary ?? row.advance_with_salary, 0);
+    const shiftedToBalance = safeNum(snap.salary_underpaid_carry ?? snap.shifted_to_balance, 0);
 
     return {
       month: m,
       year: y,
       derived: {
-        basic_salary: parseFloat(row.basic_salary || 0),
+        basic_salary: safeNum(row.basic_salary, 0),
         total_days: row.total_days,
-        days_present: parseFloat(snap.days_present ?? row.days_present ?? 0),
-        leaves_taken: parseFloat(snap.leaves_taken ?? row.leaves_taken ?? 0),
+        days_present: safeNum(snap.days_present ?? row.days_present, 0),
+        leaves_taken: safeNum(snap.leaves_taken ?? row.leaves_taken, 0),
         absents_taken: 0,
-        paid_days: parseFloat(snap.paid_days ?? row.paid_days ?? 0),
-        deduction_per_day: parseFloat(snap.daily_rate ?? row.deduction_per_day ?? 0),
+        paid_days: safeNum(snap.paid_days ?? row.paid_days, 0),
+        deduction_per_day: safeNum(snap.daily_rate ?? row.deduction_per_day, 0),
         total_deduction: 0,
         advance_deduction: advanceAppliedThisMonth,
-        bonus: parseFloat(snap.bonus ?? row.bonus ?? 0),
-        other_deduction: parseFloat(snap.other_deduction ?? row.other_deduction ?? 0),
+        bonus: safeNum(snap.bonus ?? row.bonus, 0),
+        other_deduction: safeNum(snap.other_deduction ?? row.other_deduction, 0),
         gross_earned: grossEarned,
         net_salary: monthNet,
       },
@@ -431,52 +484,107 @@ export function previewClearancePayroll(row, form = {}, tabMonth, tabYear) {
       monthNetAttendance: grossEarned,
       accountRecovery,
       advanceAppliedThisMonth,
+      advanceDeductedApplied: safeNum(snap.advance_settled_on_ledger, 0),
+      oweDeductedApplied: safeNum(snap.opening_balance_recovered, 0),
+      rawAdvanceAmount: balanceParts.advanceAmount,
+      rawOweAmount: balanceParts.employeeOwesOther,
+      rawCompanyOwesAmount: balanceParts.companyOwesEmployee,
+      rawGrossEarned: grossEarned,
+      includeCurrentSalary: snap.include_current_salary !== false,
+      deductAdvanceAmount: snap.deduct_advance_amount !== false,
+      deductOwedAmount: snap.deduct_owed_amount !== false,
       absentDeduction: 0,
-      ledgerAfterClearance: parseFloat(snap.employee_ledger_closing_after ?? 0),
-      ledgerPayableCredit: parseFloat(snap.ledger_payable_credit ?? ledgerPayableCredit),
+      ledgerAfterClearance: safeNum(snap.employee_ledger_closing_after, 0),
+      ledgerPayableCredit: safeNum(snap.ledger_payable_settled ?? snap.ledger_payable_credit, 0),
       signedClosing,
       openingBal,
       prevBal,
       advanceWithSalary,
+      shiftedToBalance,
       grandTotal,
       ledgerOwed: Math.max(0, signedClosing),
     };
   }
 
-  const basicSalary = parseFloat(row.basic_salary || 0);
+  const basicSalary = safeNum(row.basic_salary, 0);
   const totalDays = Math.max(1, parseInt(row.total_days || 30, 10));
-  const leavesTaken = parseFloat(row.leaves_taken ?? row.leave_days ?? 0);
-  const bonus = parseFloat(form.bonus ?? row.bonus ?? 0);
-  const otherDed = parseFloat(form.extra_deduction ?? row.other_deduction ?? 0);
-  const workedDays = Math.max(0, totalDays - leavesTaken);
+  const leavesTaken = safeNum(row.leaves_taken ?? row.leave_days, 0);
+  const bonus = safeNum(form.bonus, safeNum(row.bonus, 0));
+  const otherDed = safeNum(form.extra_deduction, safeNum(row.other_deduction, 0));
+  const defaultWorked = Math.max(0, totalDays - leavesTaken);
+  const hasExplicitPresent = row.days_present != null && row.days_present !== '' && !Number.isNaN(parseFloat(row.days_present));
+  const workedDays = hasExplicitPresent
+    ? Math.min(totalDays, Math.max(0, parseFloat(row.days_present)))
+    : defaultWorked;
   const perDay = basicSalary / totalDays;
-  const grossEarned = Math.round((perDay * workedDays) * 100) / 100;
+  const rawGrossEarned = basicSalary > 0
+    ? Math.round((perDay * workedDays) * 100) / 100
+    : safeNum(row.gross_earned ?? row.month_gross_earned, 0);
 
-  const rawAdvanceDeduction = Math.max(
+  const includeCurrentSalary = form.include_current_salary !== undefined
+    ? Boolean(form.include_current_salary)
+    : true;
+  const deductOwed = form.deduct_owed_amount !== undefined
+    ? Boolean(form.deduct_owed_amount)
+    : true;
+  const deductAdvance = form.deduct_advance_amount !== undefined
+    ? Boolean(form.deduct_advance_amount)
+    : deductOwed;
+
+  const rawAdvanceAmount = balanceParts.advanceAmount;
+  const rawOweAmount = balanceParts.employeeOwesOther;
+  const rawCompanyOwesAmount = balanceParts.companyOwesEmployee;
+
+  const earnedComponent = includeCurrentSalary ? rawGrossEarned : 0;
+  const prevBal = safeNum(row.previous_balance, 0);
+  const companyOwesApplied = deductOwed ? rawCompanyOwesAmount : 0;
+
+  const availablePool = Math.max(
     0,
-    parseFloat(accountRecovery || 0),
-    parseFloat(row.advance_deduction ?? 0),
-    Math.max(0, signedClosing)
+    Math.round((earnedComponent + bonus - otherDed + companyOwesApplied + prevBal) * 100) / 100
   );
-  const deductOwed = form.deduct_owed_amount !== undefined ? Boolean(form.deduct_owed_amount) : true;
-  const advanceDeduction = deductOwed ? rawAdvanceDeduction : 0;
-  const advanceAppliedThisMonth = Math.min(advanceDeduction, grossEarned);
-  const monthNet = Math.max(0, Math.round((grossEarned + bonus - otherDed - advanceAppliedThisMonth) * 100) / 100);
 
-  const prevBal = parseFloat(row.previous_balance || 0);
-  const advanceWithSalary = parseFloat(form.advance_with_salary || 0);
-  const grandTotal = calcTotalPayable({
-    monthNet,
-    previousBalance: prevBal,
-    advanceWithSalary,
-    ledgerPayableCredit,
-  });
+  const requestedAdvance = deductAdvance ? rawAdvanceAmount : 0;
+  const requestedOwe = deductOwed ? rawOweAmount : 0;
+
+  const advanceDeductedApplied = Math.min(requestedAdvance, availablePool);
+  const remainingAfterAdv = Math.max(0, Math.round((availablePool - advanceDeductedApplied) * 100) / 100);
+  const oweDeductedApplied = Math.min(requestedOwe, remainingAfterAdv);
+  const advanceAppliedThisMonth = Math.round((advanceDeductedApplied + oweDeductedApplied) * 100) / 100;
+
+  const currentMonthGrossWithAdj = includeCurrentSalary
+    ? Math.max(0, Math.round((rawGrossEarned + bonus - otherDed) * 100) / 100)
+    : 0;
+  const monthNet = includeCurrentSalary
+    ? Math.max(0, Math.round((currentMonthGrossWithAdj - Math.min(advanceAppliedThisMonth, currentMonthGrossWithAdj)) * 100) / 100)
+    : 0;
+
+  const advanceWithSalary = safeNum(form.advance_with_salary, 0);
+  const grandTotal = Math.max(
+    0,
+    Math.round((availablePool - advanceAppliedThisMonth + advanceWithSalary) * 100) / 100
+  );
+
+  const hasFormPayment = form && (
+    form.payment_option === 'PARTIAL_SHIFT'
+    || form.cash_amount !== undefined
+    || form.bank_amount !== undefined
+  );
+  const formPaidNow = hasFormPayment
+    ? Math.round((safeNum(form.cash_amount, 0) + safeNum(form.bank_amount, 0)) * 100) / 100
+    : grandTotal;
+  const shiftedToBalance = hasFormPayment && form.payment_option === 'PARTIAL_SHIFT'
+    ? Math.max(0, Math.round((grandTotal - Math.min(formPaidNow, grandTotal)) * 100) / 100)
+    : (hasFormPayment && formPaidNow > 0 && formPaidNow < grandTotal
+      ? Math.max(0, Math.round((grandTotal - formPaidNow) * 100) / 100)
+      : 0);
 
   const ledgerAfterClearance = previewEmployeeLedgerAfterClearance({
     signedClosing,
     advanceAppliedThisMonth,
     advanceWithSalary,
-    ledgerPayableCredit,
+    ledgerPayableCredit: companyOwesApplied,
+    shiftedToBalance,
   });
 
   const derived = {
@@ -493,7 +601,7 @@ export function previewClearancePayroll(row, form = {}, tabMonth, tabYear) {
     advance_deduction: advanceAppliedThisMonth,
     bonus,
     other_deduction: otherDed,
-    gross_earned: grossEarned,
+    gross_earned: earnedComponent,
     net_salary: monthNet,
   };
 
@@ -502,16 +610,26 @@ export function previewClearancePayroll(row, form = {}, tabMonth, tabYear) {
     year: y,
     derived,
     unmarked_days: 0,
-    monthNetAttendance: grossEarned,
+    monthNetAttendance: earnedComponent,
     accountRecovery,
     advanceAppliedThisMonth,
+    advanceDeductedApplied,
+    oweDeductedApplied,
+    rawAdvanceAmount,
+    rawOweAmount,
+    rawCompanyOwesAmount,
+    rawGrossEarned,
+    includeCurrentSalary,
+    deductAdvanceAmount: deductAdvance,
+    deductOwedAmount: deductOwed,
     absentDeduction: 0,
     ledgerAfterClearance,
-    ledgerPayableCredit,
+    ledgerPayableCredit: companyOwesApplied,
     signedClosing,
     openingBal,
     prevBal,
     advanceWithSalary,
+    shiftedToBalance,
     grandTotal,
     ledgerOwed: Math.max(0, signedClosing),
   };
@@ -654,9 +772,10 @@ export function resolveTotalPayable(row = {}) {
 export function resolveSalaryAdvanceApplied(row = {}) {
   const snap = row.clearance_snapshot;
   if (row.status === 'PAID' && snap) {
-    if (snap.deduct_owed_amount === false) return 0;
+    if (snap.deduct_owed_amount === false && snap.deduct_advance_amount !== true) return 0;
     const settled = resolveClearanceLedgerRecoveryTotal(snap);
     if (settled > 0.009) return settled;
+    if (snap.deduct_advance_amount === false && snap.deduct_owed_amount === false) return 0;
   }
   const gross = resolveMonthGrossEarned(row);
   const ledgerRecovery = parseFloat(
@@ -697,7 +816,9 @@ export function resolveLedgerBalanceAfterClearance(row = {}) {
     const before = resolveLedgerBalanceBeforeClearance(row);
     const recovery = resolveClearanceLedgerRecoveryTotal(snap);
     const payable = parseFloat(
-      snap.ledger_payable_settled ?? snap.ledger_payable_credit ?? row.ledger_payable_credit ?? 0
+      snap.ledger_payable_settled != null
+        ? snap.ledger_payable_settled
+        : (snap.deduct_owed_amount === false ? 0 : (snap.ledger_payable_credit ?? row.ledger_payable_credit ?? 0))
     );
     const advWith = parseFloat(row.advance_with_salary ?? snap.advance_with_salary ?? 0);
     const underpaid = parseFloat(snap.salary_underpaid_carry ?? 0);
@@ -734,24 +855,26 @@ export function resolveLedgerBalanceAfterClearance(row = {}) {
 
 export function parseClearancePayment(body = {}, totalDue = 0) {
   const paymentMethod = body.paymentMethod || body.payment_method || 'CASH';
-  const due = Math.max(0, parseFloat(totalDue || 0));
+  const paymentOption = body.payment_option || (body.shift_remaining_to_balance ? 'PARTIAL_SHIFT' : 'FULL');
+  const allowPartialShift = paymentOption === 'PARTIAL_SHIFT' || body.shift_remaining_to_balance === true;
+  const due = Math.max(0, safeNum(totalDue, 0));
   let cashAmt = 0;
   let bankAmt = 0;
 
   if (paymentMethod === 'CASH') {
-    cashAmt = parseFloat(body.cash_amount ?? body.cashAmt ?? 0);
-    if (due > 0.009 && cashAmt <= 0.009) {
-      return { error: 'Enter the cash amount you are paying (do not auto-deduct — type the amount)' };
+    cashAmt = Math.max(0, safeNum(body.cash_amount ?? body.cashAmt, 0));
+    if (!allowPartialShift && due > 0.009 && cashAmt <= 0.009) {
+      return { error: 'Enter the cash amount you are paying (or choose Partial / Shift to Balance)' };
     }
   } else if (paymentMethod === 'BANK') {
-    bankAmt = parseFloat(body.bank_amount ?? body.bankAmt ?? 0);
-    if (due > 0.009 && bankAmt <= 0.009) {
-      return { error: 'Enter the bank amount you are paying (do not auto-deduct — type the amount)' };
+    bankAmt = Math.max(0, safeNum(body.bank_amount ?? body.bankAmt, 0));
+    if (!allowPartialShift && due > 0.009 && bankAmt <= 0.009) {
+      return { error: 'Enter the bank amount you are paying (or choose Partial / Shift to Balance)' };
     }
   } else if (paymentMethod === 'PARTIAL') {
-    cashAmt = parseFloat(body.cash_amount || 0);
-    bankAmt = parseFloat(body.bank_amount || 0);
-    if (due > 0.009 && cashAmt + bankAmt <= 0.009) {
+    cashAmt = Math.max(0, safeNum(body.cash_amount, 0));
+    bankAmt = Math.max(0, safeNum(body.bank_amount, 0));
+    if (!allowPartialShift && due > 0.009 && cashAmt + bankAmt <= 0.009) {
       return { error: 'Enter cash and/or bank amounts to pay' };
     }
   } else {
@@ -770,11 +893,16 @@ export function parseClearancePayment(body = {}, totalDue = 0) {
     return { error: 'Bank account is required when paying from bank' };
   }
 
+  const shiftedToBalance = Math.max(0, Math.round((due - paidTotal) * 100) / 100);
+
   return {
     paymentMethod,
+    paymentOption,
+    allowPartialShift,
     cashAmt,
     bankAmt,
     paidTotal,
+    shiftedToBalance,
     totalDue: due,
     paid_from_account_id: body.paid_from_account_id ? parseInt(body.paid_from_account_id, 10) : null,
     bank_account_id: body.bank_account_id ? parseInt(body.bank_account_id, 10) : null,

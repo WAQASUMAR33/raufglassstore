@@ -942,6 +942,7 @@ export default function SalaryTab({ view = 'sheet' }) {
   const [clearConfirm, setClearConfirm] = useState(null);
   const [clearForm, setClearForm] = useState({
     paymentMethod: 'CASH',
+    payment_option: 'FULL',
     paid_from_account_id: '',
     bank_account_id: '',
     cash_amount: '',
@@ -952,6 +953,8 @@ export default function SalaryTab({ view = 'sheet' }) {
     advance_with_salary: '',
     advance_reason: '',
     payment_reference: '',
+    include_current_salary: true,
+    deduct_advance_amount: false,
     deduct_owed_amount: false,
   });
   const [paymentAccounts, setPaymentAccounts] = useState([]);
@@ -1317,26 +1320,31 @@ export default function SalaryTab({ view = 'sheet' }) {
 
   function validateClearancePayment() {
     const method = clearForm.paymentMethod || 'CASH';
+    const isPartialShift = clearForm.payment_option === 'PARTIAL_SHIFT';
     const due = clearancePreview?.grandTotal ?? 0;
     const cash = parseFloat(clearForm.cash_amount || 0) || 0;
     const bank = parseFloat(clearForm.bank_amount || 0) || 0;
 
+    if (cash < 0 || bank < 0) {
+      return 'Payment amount cannot be negative';
+    }
+
     if (method === 'CASH') {
-      if (due > 0.009 && cash <= 0.009) {
-        return 'Enter the cash amount you are paying';
+      if (!isPartialShift && due > 0.009 && cash <= 0.009) {
+        return 'Enter the cash amount you are paying (or switch to Partial Pay / Shift to Balance)';
       }
       if (cash > 0.009 && !clearForm.paid_from_account_id) {
         return 'Select a cash account';
       }
     } else if (method === 'BANK') {
-      if (due > 0.009 && bank <= 0.009) {
-        return 'Enter the bank amount you are paying';
+      if (!isPartialShift && due > 0.009 && bank <= 0.009) {
+        return 'Enter the bank amount you are paying (or switch to Partial Pay / Shift to Balance)';
       }
       if (bank > 0.009 && !clearForm.bank_account_id) {
         return 'Select a bank account';
       }
     } else if (method === 'PARTIAL') {
-      if (due > 0.009 && cash + bank <= 0.009) {
+      if (!isPartialShift && due > 0.009 && cash + bank <= 0.009) {
         return 'Enter cash and bank amounts for split payment';
       }
       if (cash > 0.009 && !clearForm.paid_from_account_id) {
@@ -1349,7 +1357,7 @@ export default function SalaryTab({ view = 'sheet' }) {
       return 'Select a payment method';
     }
 
-    const paid = cash + bank;
+    const paid = Math.round((cash + bank) * 100) / 100;
     if (due > 0.009 && paid > due + 0.01) {
       return `Payment (${fmtAmt(paid)}) cannot exceed total due (${fmtAmt(due)})`;
     }
@@ -1378,13 +1386,19 @@ export default function SalaryTab({ view = 'sheet' }) {
           deduction_reason: clearForm.deduction_reason,
           advance_with_salary: parseFloat(clearForm.advance_with_salary || 0),
           advance_reason: clearForm.advance_reason,
+          include_current_salary: Boolean(clearForm.include_current_salary),
+          deduct_advance_amount: Boolean(clearForm.deduct_advance_amount),
           deduct_owed_amount: Boolean(clearForm.deduct_owed_amount),
-          advance_deduction: clearForm.deduct_owed_amount ? payroll.advance_deduction : 0,
+          advance_deduction: (clearForm.deduct_advance_amount || clearForm.deduct_owed_amount)
+            ? payroll.advance_deduction
+            : 0,
+          payment_option: clearForm.payment_option || 'FULL',
+          shift_remaining_to_balance: clearForm.payment_option === 'PARTIAL_SHIFT',
           paymentMethod: clearForm.paymentMethod,
           paid_from_account_id: clearForm.paid_from_account_id || null,
           bank_account_id: clearForm.bank_account_id || null,
-          cash_amount: parseFloat(clearForm.cash_amount || 0),
-          bank_amount: parseFloat(clearForm.bank_amount || 0),
+          cash_amount: parseFloat(clearForm.cash_amount || 0) || 0,
+          bank_amount: parseFloat(clearForm.bank_amount || 0) || 0,
           payment_reference: clearForm.payment_reference,
         }),
       });
@@ -1393,7 +1407,8 @@ export default function SalaryTab({ view = 'sheet' }) {
         throw new Error(err.error || 'Clearance failed');
       }
       const data = await res.json();
-      const paidAmt = data.amount_paid ?? data.total_payable ?? payroll.total_payable ?? payroll.net_salary;
+      const paidAmt = data.amount_paid ?? 0;
+      const shiftedAmt = data.shifted_to_balance ?? 0;
       setClearConfirm(null);
       invalidatePayrollFlow();
       let receiptRow = await fetchPaidPayrollRow(payroll.emp_id, month, year);
@@ -1401,7 +1416,16 @@ export default function SalaryTab({ view = 'sheet' }) {
         receiptRow = buildReceiptRowFromClearance(payroll, data, clearForm);
       }
       openPayslipPreview(receiptRow);
-      showSnack(`Paid ${payroll.employee?.emp_name} — ${fmtAmt(paidAmt)}. You can print the salary receipt next.`, 'success');
+      if (shiftedAmt > 0.009) {
+        showSnack(
+          paidAmt > 0.009
+            ? `Paid ${fmtAmt(paidAmt)} to ${payroll.employee?.emp_name} & shifted ${fmtAmt(shiftedAmt)} to employee balance.`
+            : `Shifted ${fmtAmt(shiftedAmt)} to ${payroll.employee?.emp_name}'s account balance.`,
+          'success'
+        );
+      } else {
+        showSnack(`Paid ${payroll.employee?.emp_name} — ${fmtAmt(paidAmt)}. You can print the salary receipt next.`, 'success');
+      }
     } catch (err) {
       showSnack(err.message || 'Failed to clear salary', 'error');
     } finally {
@@ -1412,16 +1436,25 @@ export default function SalaryTab({ view = 'sheet' }) {
   async function openClearConfirm(payroll) {
     const accounts = await ensurePaymentAccounts();
     const defaultCash = resolveCashAccountForUser(accounts);
-    const initialDeductOwed = false;
+    const initialFlags = {
+      include_current_salary: true,
+      deduct_advance_amount: false,
+      deduct_owed_amount: false,
+      bonus: payroll.bonus ? String(payroll.bonus) : '',
+      extra_deduction: payroll.other_deduction ? String(payroll.other_deduction) : '',
+    };
     const preview = previewClearancePayroll(
       payroll,
-      { deduct_owed_amount: initialDeductOwed },
+      initialFlags,
       payroll.month ?? month,
       payroll.year ?? year
     );
-    const totalDue = (preview?.grandTotal != null && preview.grandTotal >= 0) ? preview.grandTotal : resolveTotalPayable(payroll);
+    const totalDue = (preview?.grandTotal != null && !Number.isNaN(preview.grandTotal) && preview.grandTotal >= 0)
+      ? preview.grandTotal
+      : resolveTotalPayable(payroll);
     setClearForm({
       paymentMethod: 'CASH',
+      payment_option: 'FULL',
       paid_from_account_id: defaultCash ? String(defaultCash.cus_id) : '',
       bank_account_id: '',
       cash_amount: totalDue > 0 ? String(Math.round(totalDue * 100) / 100) : '',
@@ -1432,7 +1465,9 @@ export default function SalaryTab({ view = 'sheet' }) {
       advance_with_salary: '',
       advance_reason: '',
       payment_reference: '',
-      deduct_owed_amount: initialDeductOwed,
+      include_current_salary: true,
+      deduct_advance_amount: false,
+      deduct_owed_amount: false,
     });
     setClearConfirm({
       ...payroll,
@@ -1441,10 +1476,10 @@ export default function SalaryTab({ view = 'sheet' }) {
     });
   }
 
-  const handleToggleDeductOwed = useCallback((checked) => {
+  const updateClearanceCheckbox = useCallback((field, checked) => {
     const nextChecked = Boolean(checked);
     setClearForm((f) => {
-      const nextForm = { ...f, deduct_owed_amount: nextChecked };
+      const nextForm = { ...f, [field]: nextChecked };
       if (!clearConfirm) return nextForm;
 
       const prevPreview = previewClearancePayroll(
@@ -1462,21 +1497,68 @@ export default function SalaryTab({ view = 'sheet' }) {
       const prevDue = Math.max(0, parseFloat(prevPreview?.grandTotal || 0));
       const nextDue = Math.max(0, parseFloat(nextPreview?.grandTotal || 0));
       const nextDueStr = nextDue > 0 ? String(Math.round(nextDue * 100) / 100) : '';
+      const isFull = (f.payment_option || 'FULL') === 'FULL';
 
       if (f.paymentMethod === 'CASH') {
         const curCash = parseFloat(f.cash_amount || 0) || 0;
-        if (!f.cash_amount || Math.abs(curCash - prevDue) < 0.05 || curCash > nextDue + 0.01) {
+        if (isFull && (!f.cash_amount || Math.abs(curCash - prevDue) < 0.05 || curCash > nextDue + 0.01)) {
+          return { ...nextForm, cash_amount: nextDueStr, bank_amount: '' };
+        }
+        if (!isFull && curCash > nextDue + 0.01) {
           return { ...nextForm, cash_amount: nextDueStr, bank_amount: '' };
         }
       } else if (f.paymentMethod === 'BANK') {
         const curBank = parseFloat(f.bank_amount || 0) || 0;
-        if (!f.bank_amount || Math.abs(curBank - prevDue) < 0.05 || curBank > nextDue + 0.01) {
+        if (isFull && (!f.bank_amount || Math.abs(curBank - prevDue) < 0.05 || curBank > nextDue + 0.01)) {
+          return { ...nextForm, bank_amount: nextDueStr, cash_amount: '' };
+        }
+        if (!isFull && curBank > nextDue + 0.01) {
           return { ...nextForm, bank_amount: nextDueStr, cash_amount: '' };
         }
       }
       return nextForm;
     });
   }, [clearConfirm, month, year]);
+
+  const handleToggleCurrentSalary = useCallback(
+    (checked) => updateClearanceCheckbox('include_current_salary', checked),
+    [updateClearanceCheckbox]
+  );
+
+  const handleToggleDeductAdvance = useCallback(
+    (checked) => updateClearanceCheckbox('deduct_advance_amount', checked),
+    [updateClearanceCheckbox]
+  );
+
+  const handleToggleDeductOwed = useCallback(
+    (checked) => updateClearanceCheckbox('deduct_owed_amount', checked),
+    [updateClearanceCheckbox]
+  );
+
+  const handleChangePaymentOption = useCallback((option) => {
+    setClearForm((f) => {
+      const due = Math.max(0, parseFloat(clearancePreview?.grandTotal || 0));
+      const dueStr = due > 0 ? String(Math.round(due * 100) / 100) : '';
+      if (option === 'FULL') {
+        if (f.paymentMethod === 'BANK') {
+          return { ...f, payment_option: 'FULL', bank_amount: dueStr, cash_amount: '' };
+        }
+        if (f.paymentMethod === 'PARTIAL') {
+          const half = Math.round((due / 2) * 100) / 100;
+          const rest = Math.round((due - half) * 100) / 100;
+          return { ...f, payment_option: 'FULL', cash_amount: String(half), bank_amount: String(rest) };
+        }
+        return { ...f, payment_option: 'FULL', cash_amount: dueStr, bank_amount: '' };
+      }
+      // Switching to PARTIAL_SHIFT: clear full prefill so user can easily type partial amount (or 0)
+      return {
+        ...f,
+        payment_option: 'PARTIAL_SHIFT',
+        cash_amount: f.paymentMethod === 'BANK' ? '' : '',
+        bank_amount: '',
+      };
+    });
+  }, [clearancePreview]);
 
   const fillClearancePaymentTotal = useCallback(() => {
     if (!clearancePreview) return;
@@ -2517,7 +2599,10 @@ export default function SalaryTab({ view = 'sheet' }) {
         cashAccountsList={cashAccountsList}
         bankAccountsList={bankAccountsList}
         onFillFullAmount={fillClearancePaymentTotal}
+        onToggleCurrentSalary={handleToggleCurrentSalary}
+        onToggleDeductAdvance={handleToggleDeductAdvance}
         onToggleDeductOwed={handleToggleDeductOwed}
+        onChangePaymentOption={handleChangePaymentOption}
       />
 
       {/* Salary receipt preview — A5 portrait; see hr/lib/salary-receipt-a5-spec.js */}

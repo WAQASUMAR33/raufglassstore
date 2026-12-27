@@ -246,8 +246,8 @@ export default function SalaryReceiptPageList({
                   {paidCell.short && (
                     <Chip
                       size="small"
-                      label={`Short ${fmtAmt(paidCell.due - paidCell.paid)}`}
-                      sx={{ mt: 0.35, height: 20, fontSize: '0.6rem', fontWeight: 800, bgcolor: '#fef2f2', color: '#b91c1c' }}
+                      label={`Shifted ${fmtAmt(paidCell.due - paidCell.paid)}`}
+                      sx={{ mt: 0.35, height: 20, fontSize: '0.6rem', fontWeight: 800, bgcolor: '#eff6ff', color: '#1d4ed8' }}
                     />
                   )}
                 </TableCell>

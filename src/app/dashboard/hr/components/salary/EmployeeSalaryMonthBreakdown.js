@@ -62,16 +62,110 @@ function Line({ label, amount, fmtAmt, kind, note }) {
   );
 }
 
+function CheckboxLine({
+  label,
+  subtitle,
+  amount,
+  fmtAmt,
+  checked,
+  disabled = false,
+  tone = 'deduct', // 'salary' | 'deduct' | 'credit'
+  prefix = '',
+  onToggle,
+}) {
+  const palette = {
+    salary: {
+      border: checked ? '#6ee7b7' : '#e2e8f0',
+      bg: checked ? '#ecfdf5' : '#f8fafc',
+      check: '#059669',
+      title: checked ? '#065f46' : '#64748b',
+      sub: checked ? '#047857' : '#94a3b8',
+      amt: checked ? '#047857' : '#94a3b8',
+    },
+    deduct: {
+      border: checked ? '#fca5a5' : '#e2e8f0',
+      bg: checked ? '#fef2f2' : '#f8fafc',
+      check: '#dc2626',
+      title: checked ? '#991b1b' : '#475569',
+      sub: checked ? '#b91c1c' : '#94a3b8',
+      amt: checked ? '#b91c1c' : '#94a3b8',
+    },
+    credit: {
+      border: checked ? '#93c5fd' : '#e2e8f0',
+      bg: checked ? '#eff6ff' : '#f8fafc',
+      check: '#2563eb',
+      title: checked ? '#1e40af' : '#475569',
+      sub: checked ? '#1d4ed8' : '#94a3b8',
+      amt: checked ? '#1d4ed8' : '#94a3b8',
+    },
+  }[tone];
+
+  return (
+    <Box
+      onClick={() => !disabled && typeof onToggle === 'function' && onToggle(!checked)}
+      sx={{
+        py: 0.75,
+        px: 1.25,
+        borderRadius: '10px',
+        border: '1px solid',
+        borderColor: disabled ? '#eef2f6' : palette.border,
+        bgcolor: disabled ? '#fafbfd' : palette.bg,
+        cursor: disabled ? 'default' : 'pointer',
+        opacity: disabled ? 0.72 : 1,
+        transition: 'all 0.15s',
+      }}
+    >
+      <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ minWidth: 0 }}>
+          <Checkbox
+            size="small"
+            checked={Boolean(checked)}
+            disabled={disabled}
+            onChange={(e) => {
+              e.stopPropagation();
+              if (!disabled && typeof onToggle === 'function') onToggle(e.target.checked);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            sx={{ p: 0.25, color: '#94a3b8', '&.Mui-checked': { color: palette.check } }}
+          />
+          <Box sx={{ minWidth: 0 }}>
+            <Typography sx={{ fontSize: '0.8125rem', fontWeight: 700, color: disabled ? '#64748b' : palette.title }}>
+              {label}
+            </Typography>
+            {subtitle && (
+              <Typography sx={{ fontSize: '0.69rem', color: disabled ? '#94a3b8' : palette.sub, lineHeight: 1.25 }}>
+                {subtitle}
+              </Typography>
+            )}
+          </Box>
+        </Stack>
+        <Typography
+          sx={{
+            fontWeight: 800,
+            fontSize: '0.85rem',
+            color: disabled ? '#94a3b8' : palette.amt,
+            textDecoration: !disabled && !checked && parseFloat(amount || 0) > 0.009 ? 'line-through' : 'none',
+            fontFamily: 'ui-monospace, monospace',
+            flexShrink: 0,
+          }}
+        >
+          {parseFloat(amount || 0) > 0.009 ? `${prefix}${fmtAmt(Math.abs(parseFloat(amount || 0)))}` : fmtAmt(0)}
+        </Typography>
+      </Stack>
+    </Box>
+  );
+}
+
 function Section({ title, children }) {
   return (
-    <Box sx={{ mb: 2 }}>
+    <Box sx={{ mb: 1.5 }}>
       <Typography
         sx={{
           fontSize: '0.68rem',
           fontWeight: 800,
           color: '#94a3b8',
           letterSpacing: '0.08em',
-          mb: 1,
+          mb: 0.75,
         }}
       >
         {title}
@@ -90,6 +184,8 @@ export default function EmployeeSalaryMonthBreakdown({
   fmtAmt,
   periodLabel,
   compact = false,
+  onToggleCurrentSalary = null,
+  onToggleDeductAdvance = null,
   onToggleDeductOwed = null,
 }) {
   const data = buildEmployeeMonthBreakdown(payroll, preview, clearForm, month, year);
@@ -105,9 +201,18 @@ export default function EmployeeSalaryMonthBreakdown({
   const role = payroll.employee?.designation;
   const { attendance, moneyLines, accountLines, total } = data;
   const afterAcct = plainAccountHeadline(data.afterPayment, fmtAmt);
+  const interactiveMode = compact && (
+    typeof onToggleCurrentSalary === 'function'
+    || typeof onToggleDeductAdvance === 'function'
+    || typeof onToggleDeductOwed === 'function'
+  );
+
+  const otherAccountLines = accountLines.filter(
+    (l) => l.id !== 'advance' && l.id !== 'owe' && l.id !== 'company_owes'
+  );
 
   return (
-    <Stack spacing={compact ? 1.5 : 2}>
+    <Stack spacing={compact ? 1.25 : 2}>
       {!compact && (
         <Box>
           <Typography sx={{ fontWeight: 900, fontSize: '1.125rem', color: '#0f172a' }}>{name}</Typography>
@@ -182,83 +287,112 @@ export default function EmployeeSalaryMonthBreakdown({
 
       <Box sx={{ px: 0.5 }}>
         <Section title="SALARY THIS MONTH">
-          <Stack divider={<Divider flexItem sx={{ borderColor: '#f1f5f9' }} />}>
-            {moneyLines.map((line) => (
-              <Line key={line.id} {...line} fmtAmt={fmtAmt} />
-            ))}
+          <Stack spacing={interactiveMode ? 0.75 : 0} divider={!interactiveMode ? <Divider flexItem sx={{ borderColor: '#f1f5f9' }} /> : null}>
+            {moneyLines.map((line) => {
+              if (line.id === 'earned' && interactiveMode && typeof onToggleCurrentSalary === 'function') {
+                const checked = Boolean(data.includeCurrentSalary);
+                return (
+                  <CheckboxLine
+                    key="earned-cb"
+                    label="Current salary"
+                    subtitle={
+                      checked
+                        ? `${line.note} · Included in this payment`
+                        : 'Unchecked: excluded from this payment (Rs 0)'
+                    }
+                    amount={data.rawGrossEarned}
+                    fmtAmt={fmtAmt}
+                    checked={checked}
+                    disabled={data.rawGrossEarned <= 0.009}
+                    tone="salary"
+                    onToggle={onToggleCurrentSalary}
+                  />
+                );
+              }
+              return <Line key={line.id} {...line} fmtAmt={fmtAmt} />;
+            })}
           </Stack>
         </Section>
 
-        {accountLines.length > 0 && (
-          <Section title="ACCOUNT & OTHER">
-            <Stack spacing={0.5}>
-              {accountLines.map((line) => {
-                if (line.id === 'acct' && data.accountHeadline?.tone === 'owe' && typeof onToggleDeductOwed === 'function') {
-                  const deductOwed = Boolean(clearForm?.deduct_owed_amount);
-                  return (
-                    <Box
-                      key={line.id}
-                      onClick={() => onToggleDeductOwed(!deductOwed)}
-                      sx={{
-                        py: 0.75,
-                        px: 1.25,
-                        borderRadius: '10px',
-                        border: '1px solid',
-                        borderColor: deductOwed ? '#fca5a5' : '#e2e8f0',
-                        bgcolor: deductOwed ? '#fef2f2' : '#f8fafc',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s',
-                      }}
-                    >
-                      <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
-                        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ minWidth: 0 }}>
-                          <Checkbox
-                            size="small"
-                            checked={deductOwed}
-                            onChange={(e) => {
-                              e.stopPropagation();
-                              onToggleDeductOwed(e.target.checked);
-                            }}
-                            onClick={(e) => e.stopPropagation()}
-                            sx={{ p: 0.25, color: '#94a3b8', '&.Mui-checked': { color: '#dc2626' } }}
-                          />
-                          <Box sx={{ minWidth: 0 }}>
-                            <Typography sx={{ fontSize: '0.8125rem', fontWeight: 700, color: deductOwed ? '#991b1b' : '#475569' }}>
-                              {line.label}
-                            </Typography>
-                            <Typography sx={{ fontSize: '0.7rem', color: deductOwed ? '#b91c1c' : '#94a3b8', lineHeight: 1.25 }}>
-                              {deductOwed
-                                ? 'Checked: will be deducted from this salary'
-                                : 'Unchecked: will NOT be deducted (stays on employee balance)'}
-                            </Typography>
-                          </Box>
-                        </Stack>
-                        <Typography
-                          sx={{
-                            fontWeight: 800,
-                            fontSize: '0.85rem',
-                            color: deductOwed ? '#b91c1c' : '#94a3b8',
-                            textDecoration: deductOwed ? 'none' : 'line-through',
-                            fontFamily: 'ui-monospace, monospace',
-                            flexShrink: 0,
-                          }}
-                        >
-                          − {fmtAmt(Math.abs(parseFloat(line.amount || 0)))}
-                        </Typography>
-                      </Stack>
-                    </Box>
-                  );
-                }
-                return (
-                  <Line
-                    key={line.id}
-                    label={line.label}
-                    amount={line.amount}
+        {(interactiveMode || accountLines.length > 0) && (
+          <Section title="ADVANCE & OWE AMOUNT">
+            <Stack spacing={0.75}>
+              {interactiveMode && typeof onToggleDeductAdvance === 'function' && (
+                <CheckboxLine
+                  label="Advance amount"
+                  subtitle={
+                    data.rawAdvanceAmount <= 0.009
+                      ? 'No pending salary advance'
+                      : data.deductAdvance
+                        ? 'Checked: will be deducted from salary & marked recovered'
+                        : 'Unchecked: will NOT be deducted (stays pending)'
+                  }
+                  amount={data.rawAdvanceAmount}
+                  fmtAmt={fmtAmt}
+                  checked={data.rawAdvanceAmount > 0.009 && Boolean(data.deductAdvance)}
+                  disabled={data.rawAdvanceAmount <= 0.009}
+                  tone="deduct"
+                  prefix="− "
+                  onToggle={onToggleDeductAdvance}
+                />
+              )}
+
+              {interactiveMode && typeof onToggleDeductOwed === 'function' && (
+                data.rawCompanyOwesAmount > 0.009 ? (
+                  <CheckboxLine
+                    label="Owe amount (Company owes employee)"
+                    subtitle={
+                      data.deductOwed
+                        ? 'Checked: added to this payout (clears employee account balance)'
+                        : 'Unchecked: stays in employee account balance'
+                    }
+                    amount={data.rawCompanyOwesAmount}
                     fmtAmt={fmtAmt}
-                    kind={line.kind}
+                    checked={Boolean(data.deductOwed)}
+                    tone="credit"
+                    prefix="+ "
+                    onToggle={onToggleDeductOwed}
                   />
-                );
-              })}
+                ) : (
+                  <CheckboxLine
+                    label="Owe amount (Employee owes you)"
+                    subtitle={
+                      data.rawOweAmount <= 0.009
+                        ? 'No old owed balance'
+                        : data.deductOwed
+                          ? 'Checked: will be deducted from this salary'
+                          : 'Unchecked: will NOT be deducted (stays on employee balance)'
+                    }
+                    amount={data.rawOweAmount}
+                    fmtAmt={fmtAmt}
+                    checked={data.rawOweAmount > 0.009 && Boolean(data.deductOwed)}
+                    disabled={data.rawOweAmount <= 0.009}
+                    tone="deduct"
+                    prefix="− "
+                    onToggle={onToggleDeductOwed}
+                  />
+                )
+              )}
+
+              {!interactiveMode && accountLines.map((line) => (
+                <Line
+                  key={line.id}
+                  label={line.label}
+                  amount={line.amount}
+                  fmtAmt={fmtAmt}
+                  kind={line.kind}
+                />
+              ))}
+
+              {interactiveMode && otherAccountLines.map((line) => (
+                <Line
+                  key={line.id}
+                  label={line.label}
+                  amount={line.amount}
+                  fmtAmt={fmtAmt}
+                  kind={line.kind}
+                />
+              ))}
             </Stack>
           </Section>
         )}

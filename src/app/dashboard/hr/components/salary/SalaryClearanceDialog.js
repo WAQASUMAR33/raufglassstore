@@ -24,9 +24,27 @@ export default function SalaryClearanceDialog({
   cashAccountsList,
   bankAccountsList,
   onFillFullAmount,
+  onToggleCurrentSalary,
+  onToggleDeductAdvance,
   onToggleDeductOwed,
+  onChangePaymentOption,
 }) {
   const emp = payroll?.employee;
+  const due = Math.max(0, parseFloat(clearancePreview?.grandTotal || 0));
+  const payingNow = Math.round(((parseFloat(clearForm?.cash_amount || 0) || 0) + (parseFloat(clearForm?.bank_amount || 0) || 0)) * 100) / 100;
+  const shiftedAmt = Math.max(0, Math.round((due - Math.min(payingNow, due)) * 100) / 100);
+  const isPartialShift = clearForm?.payment_option === 'PARTIAL_SHIFT' || (due > 0.009 && shiftedAmt > 0.009);
+
+  let confirmLabel = 'Pay now';
+  if (due > 0.009 && isPartialShift && shiftedAmt > 0.009) {
+    if (payingNow > 0.009) {
+      confirmLabel = `Pay ${fmtAmt(payingNow)} & Shift ${fmtAmt(shiftedAmt)} to Balance`;
+    } else {
+      confirmLabel = `Shift ${fmtAmt(shiftedAmt)} to Employee Balance`;
+    }
+  } else if (due <= 0.009) {
+    confirmLabel = 'Confirm clearance';
+  }
 
   return (
     <Dialog
@@ -60,6 +78,8 @@ export default function SalaryClearanceDialog({
               payroll={payroll}
               month={payroll.month ?? tabMonth}
               year={payroll.year ?? tabYear}
+              onToggleCurrentSalary={onToggleCurrentSalary}
+              onToggleDeductAdvance={onToggleDeductAdvance}
               onToggleDeductOwed={onToggleDeductOwed}
             />
             <SalaryClearanceAdjustments clearForm={clearForm} setClearForm={setClearForm} />
@@ -67,10 +87,12 @@ export default function SalaryClearanceDialog({
               clearForm={clearForm}
               setClearForm={setClearForm}
               grandTotal={clearancePreview.grandTotal}
+              ledgerAfterClearance={clearancePreview.ledgerAfterClearance}
               fmtAmt={fmtAmt}
               cashAccountsList={cashAccountsList}
               bankAccountsList={bankAccountsList}
               onFillFullAmount={onFillFullAmount}
+              onChangePaymentOption={onChangePaymentOption}
             />
           </Stack>
         ) : (
@@ -93,12 +115,12 @@ export default function SalaryClearanceDialog({
             fontWeight: 800,
             textTransform: 'none',
             borderRadius: '14px',
-            fontSize: '1rem',
+            fontSize: '0.95rem',
             boxShadow: '0 4px 16px rgba(5,150,105,0.3)',
             '&:hover': { bgcolor: '#047857' },
           }}
         >
-          {clearingId ? 'Please wait…' : 'Pay now'}
+          {clearingId ? 'Please wait…' : confirmLabel}
         </Button>
         <Button onClick={onClose} disabled={!!clearingId} fullWidth sx={{ textTransform: 'none', color: '#94a3b8' }}>
           Cancel
