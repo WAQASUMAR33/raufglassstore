@@ -6,6 +6,7 @@ import { isEmployeeExpense } from '@/lib/employee-expense-helper';
 import { getAssetsList } from '@/lib/assets-helper';
 import { attachTemperedStockFields } from '@/lib/storeStock';
 import { attachTempCostToProducts, resolveProductCostRate } from '@/lib/product-tempered-cost';
+import { ensureDirectTemperedColumns, isDirectTemperedValue } from '@/lib/direct-tempered';
 
 
 // Helper to parse dates in Pakistan Standard Time (UTC+5)
@@ -1136,16 +1137,35 @@ async function getProfitReport(startDate, endDate) {
     })
   ]);
 
-  // Attach is_tempered on sale_details + pro_temp_cost_price on products for exact Simple vs Tempered profit costing
+  // Attach is_tempered, is_direct_tempered, company_qnty, company_rate + pro_temp_cost_price for exact profit costing
+  await ensureDirectTemperedColumns(prisma);
   const allSaleIds = sales.map((s) => Number(s.sale_id)).filter((id) => Number.isFinite(id) && id > 0);
   const saleDetailTemperedMap = new Map();
+  const saleDetailCompanyMap = new Map();
+  const saleDirectTemperedMap = new Map();
   if (allSaleIds.length > 0) {
     try {
-      const tRows = await prisma.$queryRawUnsafe(
-        `SELECT sale_detail_id, is_tempered FROM sale_details WHERE sale_id IN (${allSaleIds.join(',')})`
-      );
+      const [tRows, dtSaleRows] = await Promise.all([
+        prisma.$queryRawUnsafe(
+          `SELECT sale_detail_id, is_tempered, company_qnty, company_rate FROM sale_details WHERE sale_id IN (${allSaleIds.join(',')})`
+        ),
+        prisma.$queryRawUnsafe(
+          `SELECT sale_id, is_direct_tempered, company_cus_id FROM sales WHERE sale_id IN (${allSaleIds.join(',')})`
+        ),
+      ]);
       for (const r of tRows || []) {
-        saleDetailTemperedMap.set(Number(r.sale_detail_id), Number(r.is_tempered) === 1);
+        const did = Number(r.sale_detail_id);
+        saleDetailTemperedMap.set(did, Number(r.is_tempered) === 1);
+        saleDetailCompanyMap.set(did, {
+          company_qnty: r.company_qnty != null ? parseFloat(r.company_qnty) : null,
+          company_rate: r.company_rate != null ? parseFloat(r.company_rate) : null,
+        });
+      }
+      for (const r of dtSaleRows || []) {
+        saleDirectTemperedMap.set(Number(r.sale_id), {
+          is_direct_tempered: Number(r.is_direct_tempered) === 1,
+          company_cus_id: r.company_cus_id != null ? Number(r.company_cus_id) : null,
+        });
       }
     } catch (_) { /* column may not exist yet on fresh DB */ }
   }
@@ -1160,18 +1180,42 @@ async function getProfitReport(startDate, endDate) {
     (enrichedProfitProducts || []).map((p) => [Number(p.pro_id), parseFloat(p.pro_temp_cost_price || 0) || 0])
   );
 
-  // Calculate profit for each sale (picking exact cost rate: latest tempered vs latest simple purchase)
+  // Calculate profit for each sale:
+  // - Normal sale: cost = qnty × (tempCost if tempered else simpleCost)
+  // - Direct Tempered sale: cost = company_qnty × company_rate (fallback tempCost -> simpleCost),
+  //   so Profit = Customer Revenue − (Company Returned Qty × Company Rate)
+  //   = Company Qty × (Sale Rate − Company Rate) + (Customer Qty − Company Qty) × Sale Rate
   const salesWithProfit = sales.map(sale => {
     let totalCost = 0;
+    const dtMeta = saleDirectTemperedMap.get(Number(sale.sale_id));
+    const isDirectTempered = Boolean(dtMeta?.is_direct_tempered) || isDirectTemperedValue(sale);
 
-    sale.sale_details.forEach(detail => {
+    const enrichedDetails = (sale.sale_details || []).map(detail => {
       const qnty = parseFloat(detail.qnty || 0);
-      const isTempered = saleDetailTemperedMap.get(Number(detail.sale_detail_id)) === true;
+      const isTempered = isDirectTempered || saleDetailTemperedMap.get(Number(detail.sale_detail_id)) === true;
       const tempCost = tempCostByProId.get(Number(detail.pro_id)) || 0;
       const latestSimple = simpleCostByProId.get(Number(detail.pro_id)) || 0;
       const simpleCost = latestSimple > 0 ? latestSimple : parseFloat(detail.product?.pro_cost_price || detail.product?.pro_crate || detail.product?.pro_baser_price || 0);
+      const compMeta = saleDetailCompanyMap.get(Number(detail.sale_detail_id));
+
+      if (isDirectTempered) {
+        const companyQty = compMeta?.company_qnty != null ? compMeta.company_qnty : qnty;
+        const companyRate = (compMeta?.company_rate != null && compMeta.company_rate > 0)
+          ? compMeta.company_rate
+          : (tempCost > 0 ? tempCost : simpleCost);
+        totalCost += companyRate * companyQty;
+        return {
+          ...detail,
+          is_tempered: 1,
+          company_qnty: companyQty,
+          company_rate: companyRate,
+          saved_qnty: Number((qnty - companyQty).toFixed(2)),
+        };
+      }
+
       const costPrice = (isTempered && tempCost > 0) ? tempCost : simpleCost;
       totalCost += costPrice * qnty;
+      return detail;
     });
 
     const discount = parseFloat(sale.discount || 0);
@@ -1184,6 +1228,9 @@ async function getProfitReport(startDate, endDate) {
 
     return {
       ...sale,
+      sale_details: enrichedDetails,
+      is_direct_tempered: isDirectTempered ? 1 : 0,
+      company_cus_id: dtMeta?.company_cus_id ?? null,
       totalCost,
       totalSale,
       profit,
@@ -1887,8 +1934,17 @@ async function getItemSaleReport(startDate, endDate, proId) {
     });
   });
 
-  // Sale column qty: BILL (confirmed) only; ORDER lines keep stock via orderQty (not shown in Sale col)
+  // Exclude Direct Tempered sales from stock movement ledger (no stock effect)
+  await ensureDirectTemperedColumns(prisma);
+  let directTemperedSaleIdSet = new Set();
+  try {
+    const dtIds = await prisma.$queryRawUnsafe('SELECT sale_id FROM sales WHERE is_direct_tempered = 1');
+    directTemperedSaleIdSet = new Set((dtIds || []).map((r) => Number(r.sale_id)));
+  } catch (_) { /* ignore */ }
+
+  // Sale column qty: BILL (confirmed) only (excluding Direct Tempered which bypass stock); ORDER lines keep stock via orderQty
   sales.forEach(d => {
+    if (directTemperedSaleIdSet.has(Number(d.sale?.sale_id)) || isDirectTemperedValue(d.sale || {})) return;
     const bt = d.sale?.bill_type;
     const q = parseFloat(d.qnty || 0);
     const isBill = bt === 'BILL';
@@ -1968,7 +2024,14 @@ async function getItemSaleReport(startDate, endDate, proId) {
       _sum: { return_quantity: true }
     }),
     prisma.saleDetail.aggregate({
-      where: { pro_id: proId, sale: { bill_type: 'BILL', created_at: { gte: afterDateStart } } },
+      where: {
+        pro_id: proId,
+        sale: {
+          bill_type: 'BILL',
+          created_at: { gte: afterDateStart },
+          ...(directTemperedSaleIdSet.size > 0 ? { sale_id: { notIn: [...directTemperedSaleIdSet] } } : {}),
+        },
+      },
       _sum: { qnty: true }
     }),
     prisma.saleReturnDetail.aggregate({

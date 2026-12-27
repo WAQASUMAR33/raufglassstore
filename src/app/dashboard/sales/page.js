@@ -171,7 +171,7 @@ const parseLoadedBillCharges = (sourceBill = {}) => {
     .replace(/\s*\[Hardware:[^\]]*\]/gi, '')
     .replace(/\s*\[Fitter(?:\s+Amount)?:[^\]]*\]/gi, '')
     .replace(/\s*\[DC:[^\]]*\]/gi, '')
-    .replace(/\s*\[(?:Retail|Whole\s*sale)\]/gi, '')
+    .replace(/\s*\[(?:Retail|Whole\s*sale|Direct\s+Tempered)\]/gi, '')
     .trim();
 
   return {
@@ -493,6 +493,8 @@ const EMPTY_PRODUCT_FORM_DATA = {
   pieces: 1,
   comments: '',
   is_tempered: false,
+  company_qnty: '',
+  company_rate: '',
   selected_addons: [],
 };
 
@@ -510,6 +512,8 @@ const normalizeProductFormData = (data) => ({
   pieces: data?.pieces ?? EMPTY_PRODUCT_FORM_DATA.pieces,
   comments: data?.comments ?? EMPTY_PRODUCT_FORM_DATA.comments,
   is_tempered: Boolean(data?.is_tempered),
+  company_qnty: data?.company_qnty ?? EMPTY_PRODUCT_FORM_DATA.company_qnty,
+  company_rate: data?.company_rate ?? EMPTY_PRODUCT_FORM_DATA.company_rate,
   selected_addons: Array.isArray(data?.selected_addons) ? data.selected_addons : [],
 });
 
@@ -1294,8 +1298,75 @@ function SalesPageContent() {
     return params.get('type') === 'return' ? 'SALE_RETURN' : 'BILL';
   });
 
-  // Bill pricing rate selection: "Retail" vs "Whole sale"
+  // Bill pricing rate selection: "Retail", "Whole sale", or "Direct Tempered"
   const [billPriceType, setBillPriceType] = useState('Retail');
+  const [directTemperedCompany, setDirectTemperedCompany] = useState(null);
+  const isDirectTemperedMode = billPriceType === 'Direct Tempered';
+
+  // Supplier-first list for Direct Tempered Tempering Company / Supplier selection
+  const directTemperedSupplierOptions = useMemo(() => {
+    const list = Array.isArray(customers) ? customers : [];
+    const isSup = (c) => {
+      const cat = String(c?.customer_category?.cus_cat_title || '').toLowerCase();
+      const type = String(c?.customer_type?.cus_type_title || '').toLowerCase();
+      return cat.includes('supplier') || cat.includes('vendor') || cat.includes('creditor') || type.includes('supplier');
+    };
+    return [...list].sort((a, b) => {
+      const aSup = isSup(a) ? 0 : 1;
+      const bSup = isSup(b) ? 0 : 1;
+      if (aSup !== bSup) return aSup - bSup;
+      return String(a?.cus_name || '').localeCompare(String(b?.cus_name || ''));
+    });
+  }, [customers]);
+
+  // Live Direct Tempered profit & company cost summary
+  const directTemperedSummary = useMemo(() => {
+    if (!isDirectTemperedMode) {
+      return { customerQty: 0, companyQty: 0, savedQty: 0, customerTotal: 0, companyCost: 0, rateMarginProfit: 0, savedQtyProfit: 0, totalProfit: 0 };
+    }
+    let customerQty = 0;
+    let companyQty = 0;
+    let customerTotal = 0;
+    let companyCost = 0;
+    let rateMarginProfit = 0;
+    let savedQtyProfit = 0;
+
+    (productTableData || []).forEach((row) => {
+      const cQty = parseFloat(row.quantity) || 0;
+      const compQty = (row.company_qnty !== '' && row.company_qnty !== null && row.company_qnty !== undefined && !Number.isNaN(parseFloat(row.company_qnty)))
+        ? parseFloat(row.company_qnty)
+        : cQty;
+      const saleRate = parseFloat(row.effective_rate ?? row.rate) || 0;
+      const compRate = (row.company_rate !== '' && row.company_rate !== null && row.company_rate !== undefined && !Number.isNaN(parseFloat(row.company_rate)))
+        ? parseFloat(row.company_rate)
+        : getCartLineCostRate({ ...row, is_tempered: 1 }, products);
+      const lineRev = parseFloat(row.amount) || Number((cQty * saleRate).toFixed(2));
+      const lineCost = Number((compQty * compRate).toFixed(2));
+      const saved = cQty - compQty;
+
+      customerQty += cQty;
+      companyQty += compQty;
+      customerTotal += lineRev;
+      companyCost += lineCost;
+      rateMarginProfit += compQty * (saleRate - compRate);
+      savedQtyProfit += saved * saleRate;
+    });
+
+    const discountVal = parseFloat(paymentData.discount) || 0;
+    const savedQty = Number((customerQty - companyQty).toFixed(2));
+    const totalProfit = Number((customerTotal - companyCost - discountVal).toFixed(2));
+
+    return {
+      customerQty: Number(customerQty.toFixed(2)),
+      companyQty: Number(companyQty.toFixed(2)),
+      savedQty,
+      customerTotal: Number(customerTotal.toFixed(2)),
+      companyCost: Number(companyCost.toFixed(2)),
+      rateMarginProfit: Number(rateMarginProfit.toFixed(2)),
+      savedQtyProfit: Number(savedQtyProfit.toFixed(2)),
+      totalProfit,
+    };
+  }, [isDirectTemperedMode, productTableData, products, paymentData.discount]);
 
   // URL shortcuts: sale return or explicit ?view=create only (sidebar opens list)
   useEffect(() => {
@@ -1673,6 +1744,8 @@ function SalesPageContent() {
     setProductTableData([]);
     setPaymentData({ ...EMPTY_PAYMENT_DATA });
     setBillType('BILL');
+    setBillPriceType('Retail');
+    setDirectTemperedCompany(null);
     setProductFormData({ ...EMPTY_PRODUCT_FORM_DATA });
     setNewTransport({ amount: 0, accountId: '' });
     // Note: transportAccounts are global and should not be cleared
@@ -1925,18 +1998,20 @@ function SalesPageContent() {
     });
   };
 
-  // Handle Bill Price Type change ("Retail" vs "Whole sale")
+  // Handle Bill Price Type change ("Retail", "Whole sale", or "Direct Tempered")
   const handleBillPriceTypeChange = (newType) => {
     if (!newType || newType === billPriceType) return;
     setBillPriceType(newType);
+    const isDT = newType === 'Direct Tempered';
 
-    // 1. If product is currently loaded in entry fields, update its rate & amount
+    // 1. If product is currently loaded in entry fields, update its rate, tempered flag & company rate
     if (formSelectedProduct) {
       const wholesaleRate = parseFloat(formSelectedProduct.pro_wholesale_price);
       const retailRate = parseFloat(formSelectedProduct.pro_sale_price) || 0;
       const targetRate = (newType === 'Whole sale' && Number.isFinite(wholesaleRate) && wholesaleRate > 0)
         ? wholesaleRate
         : retailRate;
+      const defaultTempCost = getProductCostPrice(formSelectedProduct, true);
 
       setProductFormData(prev => {
         const addonsTotal = (prev.selected_addons || []).reduce(
@@ -1948,17 +2023,36 @@ function SalesPageContent() {
         const amount = Number((qty * effectiveRate).toFixed(0));
         return {
           ...prev,
-          rate: targetRate,
+          rate: isDT && parseFloat(prev.rate) > 0 ? prev.rate : targetRate,
+          is_tempered: isDT ? true : prev.is_tempered,
+          company_rate: isDT ? (prev.company_rate || (defaultTempCost > 0 ? String(defaultTempCost) : '')) : prev.company_rate,
+          cost_price: getProductCostPrice(formSelectedProduct, isDT ? true : prev.is_tempered),
           amount,
         };
       });
+    } else if (isDT) {
+      setProductFormData(prev => ({ ...prev, is_tempered: true }));
     }
 
-    // 2. If products are already added to table/cart, recalculate their rates to match new bill type
+    // 2. Update existing cart rows
     setProductTableData(prevItems => {
       if (!prevItems || prevItems.length === 0) return prevItems;
       return prevItems.map(item => {
         const matched = products.find(p => p.pro_id === item.pro_id);
+        if (isDT) {
+          const tempCost = matched ? getProductCostPrice(matched, true) : getProductCostPrice(item, true);
+          return {
+            ...item,
+            is_tempered: 1,
+            company_qnty: (item.company_qnty !== undefined && item.company_qnty !== null && item.company_qnty !== '')
+              ? item.company_qnty
+              : item.quantity,
+            company_rate: (item.company_rate !== undefined && item.company_rate !== null && item.company_rate !== '')
+              ? item.company_rate
+              : (tempCost > 0 ? tempCost : ''),
+            cost_price: tempCost || item.cost_price,
+          };
+        }
         if (!matched) return item;
         const wholesaleRate = parseFloat(matched.pro_wholesale_price);
         const retailRate = parseFloat(matched.pro_sale_price) || 0;
@@ -1981,7 +2075,12 @@ function SalesPageContent() {
       });
     });
 
-    showSnackbar(`Bill type changed to "${newType}". Product rates updated.`, 'info');
+    showSnackbar(
+      isDT
+        ? 'Bill type set to "Direct Tempered" — No stock effect. Enter Company Size Returned & select Tempering Company.'
+        : `Bill type changed to "${newType}". Product rates updated.`,
+      'info'
+    );
   };
 
   const [lastChargedRate, setLastChargedRate] = useState(null);
@@ -2175,6 +2274,10 @@ function SalesPageContent() {
         const effectiveRate = defaultRate + addonsTotal;
         const amount = Number(((parseFloat(qty) || 0) * effectiveRate).toFixed(0));
 
+        const isDT = billPriceType === 'Direct Tempered';
+        const nextIsTemp = isDT ? true : prev.is_tempered;
+        const nextCostPrice = getProductCostPrice(selectedProduct, nextIsTemp);
+
         return {
           ...prev,
           calc_width: calcW,
@@ -2184,7 +2287,10 @@ function SalesPageContent() {
           stock: 0,
           amount: amount,
           crate: selectedProduct.pro_crate || '',
-          cost_price: getProductCostPrice(selectedProduct, prev.is_tempered),
+          is_tempered: nextIsTemp,
+          company_qnty: isDT ? '' : prev.company_qnty,
+          company_rate: isDT ? (nextCostPrice > 0 ? String(nextCostPrice) : '') : prev.company_rate,
+          cost_price: nextCostPrice,
         };
       });
 
@@ -2601,6 +2707,16 @@ function SalesPageContent() {
     }));
   };
 
+  const updateRowCompanyField = (rowId, field, value) => {
+    setProductTableData(prev => prev.map(p => {
+      if (p.id !== rowId) return p;
+      return {
+        ...p,
+        [field]: value,
+      };
+    }));
+  };
+
   const updateRowRate = (rowId, newRate) => {
     const rate = parseFloat(newRate) || 0;
     setProductTableData(prev => prev.map(p => {
@@ -2787,12 +2903,28 @@ function SalesPageContent() {
       sizeStr += addonsSummary;
     }
 
+    const isDT = billPriceType === 'Direct Tempered';
+    const effectiveTempered = isDT ? 1 : (productFormData.is_tempered ? 1 : 0);
+    const defaultCompCost = getProductCostPrice(formSelectedProduct, effectiveTempered);
+    const resolvedCompQty = isDT
+      ? (productFormData.company_qnty !== '' && productFormData.company_qnty !== null && productFormData.company_qnty !== undefined && !Number.isNaN(parseFloat(productFormData.company_qnty))
+        ? parseFloat(productFormData.company_qnty)
+        : qty)
+      : null;
+    const resolvedCompRate = isDT
+      ? (productFormData.company_rate !== '' && productFormData.company_rate !== null && productFormData.company_rate !== undefined && !Number.isNaN(parseFloat(productFormData.company_rate))
+        ? parseFloat(productFormData.company_rate)
+        : defaultCompCost)
+      : null;
+
     const newProduct = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       pro_id: formSelectedProduct.pro_id,
       pro_title: itemTitle,
       is_general: isGeneral,
-      is_tempered: productFormData.is_tempered ? 1 : 0,
+      is_tempered: effectiveTempered,
+      company_qnty: resolvedCompQty,
+      company_rate: resolvedCompRate,
       storeid: store.storeid,
       store_name: store.store_name,
       width_in: w || '',
@@ -2812,7 +2944,7 @@ function SalesPageContent() {
       amount: lineAmount,
       stock: productFormData.stock,
       size: sizeStr,
-      cost_price: getProductCostPrice(formSelectedProduct, productFormData.is_tempered),
+      cost_price: defaultCompCost,
       formula: getProductFormula(formSelectedProduct, products, formulas),
       last_rate: lastChargedRate != null ? lastChargedRate : null,
       last_rate_info: lastChargedInfo || null
@@ -3797,6 +3929,11 @@ function SalesPageContent() {
         return;
       }
 
+      if (isDirectTemperedMode && billType !== 'QUOTATION' && productTableData.length > 0 && !directTemperedCompany?.cus_id) {
+        showSnackbar('Please select the Tempering Company / Supplier for this Direct Tempered sale', 'error');
+        return;
+      }
+
       console.log('🔍 Frontend - Calculated values:', { totalAmount, grandTotal, totalCashReceived, advancePayment, finalPaymentTotal, billType });
       console.log('📋 Frontend - Payment Data before sending:', paymentData);
       console.log('📊 Frontend - Grand Total Breakdown:', {
@@ -3867,6 +4004,8 @@ function SalesPageContent() {
         shipping_amount: totalShippingAmount, // Include both transport and delivery charges
         bill_type: billType || 'BILL',
         bill_price_type: billPriceType,
+        is_direct_tempered: isDirectTemperedMode,
+        company_cus_id: isDirectTemperedMode ? (directTemperedCompany?.cus_id || null) : null,
         cutter_id: selectedCutterId || null,
         cutter_name: selectedCutter?.cutter_name || null,
         cutter_amount: parseFloat(paymentData.cutterAmount) || 0,
@@ -3937,7 +4076,17 @@ function SalesPageContent() {
             calc_width: product.calc_width || null,
             calc_height: product.calc_height || null,
             pro_id: product.pro_id,
-            is_tempered: product.is_tempered ? 1 : 0,
+            is_tempered: isDirectTemperedMode ? 1 : (product.is_tempered ? 1 : 0),
+            company_qnty: isDirectTemperedMode
+              ? ((product.company_qnty !== '' && product.company_qnty !== null && product.company_qnty !== undefined && !Number.isNaN(parseFloat(product.company_qnty)))
+                ? parseFloat(product.company_qnty)
+                : parseFloat(product.quantity || 0))
+              : null,
+            company_rate: isDirectTemperedMode
+              ? ((product.company_rate !== '' && product.company_rate !== null && product.company_rate !== undefined && !Number.isNaN(parseFloat(product.company_rate)))
+                ? parseFloat(product.company_rate)
+                : getCartLineCostRate({ ...product, is_tempered: 1 }, products))
+              : null,
             vehicle_no: String(sNo),
             size: finalSize,
             qnty: product.quantity,
@@ -4081,6 +4230,8 @@ function SalesPageContent() {
           setPaymentData({ ...EMPTY_PAYMENT_DATA });
           setTransportOptions([]);
           setNewTransport({ amount: 0, accountId: '' });
+          setDirectTemperedCompany(null);
+          setBillPriceType('Retail');
           setScreenStack([]);
           setCurrentScreenIndex(-1);
           endSaving();
@@ -4201,6 +4352,7 @@ function SalesPageContent() {
           setTransportOptions([]);
           setBillType('BILL');
           setBillPriceType('Retail');
+          setDirectTemperedCompany(null);
           setCurrentView('list');
           fetchData({ mode: 'list', silent: true });
           showSnackbar('Sale updated successfully! Ledger adjusted.', 'success');
@@ -4235,6 +4387,8 @@ function SalesPageContent() {
           setPaymentData({ ...EMPTY_PAYMENT_DATA });
           setTransportOptions([]);
           setNewTransport({ amount: 0, accountId: '' });
+          setDirectTemperedCompany(null);
+          setBillPriceType('Retail');
 
           // Reset screen stack for next sale only if we're at index 0
           setScreenStack([]);
@@ -6982,13 +7136,25 @@ function SalesPageContent() {
 
       // Bill type
       setBillType(fullSale.bill_type === 'SALE_RETURN' ? 'BILL' : (fullSale.bill_type || 'BILL'));
-      setBillPriceType(fullSale.reference?.toLowerCase().includes('whole') ? 'Whole sale' : 'Retail');
+      const editIsDirectTempered = Number(fullSale.is_direct_tempered) === 1
+        || /direct\s+tempered/i.test(String(fullSale.reference || ''));
+      setBillPriceType(
+        editIsDirectTempered
+          ? 'Direct Tempered'
+          : (fullSale.reference?.toLowerCase().includes('whole') ? 'Whole sale' : 'Retail')
+      );
+      if (editIsDirectTempered && fullSale.company_cus_id) {
+        const matchedCompany = customers.find(c => Number(c.cus_id) === Number(fullSale.company_cus_id)) || null;
+        setDirectTemperedCompany(matchedCompany);
+      } else {
+        setDirectTemperedCompany(null);
+      }
 
       // Product rows
       setProductTableData(getSaleDetailsForCart(fullSale.sale_details || []).map((detail, index) => {
         const detailStoreId = detail.store_id || fullSale.store_id;
         const matchingStore = stores.find(s => s.storeid === detailStoreId);
-        const isTemp = Number(detail.is_tempered) === 1 || detail.is_tempered === true ? 1 : 0;
+        const isTemp = editIsDirectTempered || Number(detail.is_tempered) === 1 || detail.is_tempered === true ? 1 : 0;
         const catalogProd = findCatalogProduct(products, detail.pro_id) || detail.product;
         const isGeneral =
           detail.pro_id === 3 ||
@@ -6999,6 +7165,7 @@ function SalesPageContent() {
         if (isGeneral && genMatch) {
           title = genMatch[1].split(' - ')[0].trim() || title;
         }
+        const resolvedCost = getProductCostPrice(catalogProd, isTemp);
         return {
           id: detail.sale_detail_id || `${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
           serial_no: detail.serial_no || detail.vehicle_no || (detail.size ? detail.size.match(/\[(?:S#|Sr#?):\s*([^\]]+)\]/i)?.[1] : null) || (index + 1),
@@ -7006,6 +7173,12 @@ function SalesPageContent() {
           pro_title: title,
           is_general: isGeneral,
           is_tempered: isTemp,
+          company_qnty: editIsDirectTempered
+            ? (detail.company_qnty != null ? parseFloat(detail.company_qnty) : parseFloat(detail.qnty))
+            : null,
+          company_rate: editIsDirectTempered
+            ? (detail.company_rate != null ? parseFloat(detail.company_rate) : resolvedCost)
+            : null,
           storeid: detailStoreId || '',
           store_name: matchingStore?.store_name || detail.store?.store_name || '',
           quantity: parseFloat(detail.qnty),
@@ -7016,7 +7189,7 @@ function SalesPageContent() {
           crate: parseFloat(detail.unit_rate),
           ...parseSizeDetails(detail.size),
           size: detail.size || '',
-          cost_price: getProductCostPrice(catalogProd, isTemp)
+          cost_price: resolvedCost
         };
       }));
 
@@ -7921,7 +8094,7 @@ function SalesPageContent() {
                 )}
 
 
-                {/* BILL TYPE (Retail / Whole sale) */}
+                {/* BILL TYPE (Retail / Whole sale / Direct Tempered) */}
                 {billType !== 'SALE_RETURN' && (
                   <Box sx={SALE_ENTRY_CELL_SX}>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.75, minHeight: 22 }}>
@@ -7930,14 +8103,20 @@ function SalesPageContent() {
                       </Typography>
                       <Chip
                         size="small"
-                        label={billPriceType === 'Whole sale' ? 'Wholesale Rate' : 'Retail Rate'}
+                        label={
+                          isDirectTemperedMode
+                            ? 'No Stock Effect'
+                            : billPriceType === 'Whole sale'
+                              ? 'Wholesale Rate'
+                              : 'Retail Rate'
+                        }
                         sx={{
                           height: 20,
                           fontSize: '0.68rem',
                           fontWeight: 800,
-                          bgcolor: billPriceType === 'Whole sale' ? '#fef3c7' : '#e0f2fe',
-                          color: billPriceType === 'Whole sale' ? '#92400e' : '#0369a1',
-                          border: billPriceType === 'Whole sale' ? '1px solid #fcd34d' : '1px solid #bae6fd',
+                          bgcolor: isDirectTemperedMode ? '#f3e8ff' : billPriceType === 'Whole sale' ? '#fef3c7' : '#e0f2fe',
+                          color: isDirectTemperedMode ? '#6b21a8' : billPriceType === 'Whole sale' ? '#92400e' : '#0369a1',
+                          border: isDirectTemperedMode ? '1px solid #c084fc' : billPriceType === 'Whole sale' ? '1px solid #fcd34d' : '1px solid #bae6fd',
                         }}
                       />
                     </Box>
@@ -7948,9 +8127,9 @@ function SalesPageContent() {
                         sx={{
                           ...SALE_ENTRY_CONTROL_SX,
                           height: 40,
-                          bgcolor: '#ffffff',
+                          bgcolor: isDirectTemperedMode ? '#faf5ff' : '#ffffff',
                           fontWeight: 800,
-                          color: billPriceType === 'Whole sale' ? '#b45309' : '#1d4ed8',
+                          color: isDirectTemperedMode ? '#7c3aed' : billPriceType === 'Whole sale' ? '#b45309' : '#1d4ed8',
                           '& .MuiSelect-select': {
                             py: '8px !important',
                             display: 'flex',
@@ -7965,8 +8144,74 @@ function SalesPageContent() {
                         <MenuItem value="Whole sale" sx={{ fontWeight: 700, fontSize: '0.875rem', py: 1 }}>
                           📦 Whole sale
                         </MenuItem>
+                        <MenuItem value="Direct Tempered" sx={{ fontWeight: 700, fontSize: '0.875rem', py: 1, color: '#7c3aed' }}>
+                          🔥 Direct Tempered
+                        </MenuItem>
                       </Select>
                     </FormControl>
+                  </Box>
+                )}
+
+                {/* TEMPERING COMPANY / SUPPLIER (Direct Tempered only) */}
+                {billType !== 'SALE_RETURN' && isDirectTemperedMode && (
+                  <Box sx={SALE_ENTRY_CELL_SX}>
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.75, minHeight: 22 }}>
+                      <Typography sx={{ ...SALE_ENTRY_LABEL_SX, mb: 0, color: '#6b21a8', fontWeight: 800 }}>
+                        TEMPERING COMPANY *
+                      </Typography>
+                      {directTemperedCompany && (
+                        <Chip
+                          size="small"
+                          label={`Bal: ${parseFloat(directTemperedCompany.cus_balance || 0).toLocaleString()}`}
+                          sx={{
+                            height: 20,
+                            fontSize: '0.68rem',
+                            fontWeight: 800,
+                            bgcolor: '#f3e8ff',
+                            color: '#6b21a8',
+                            border: '1px solid #c084fc',
+                          }}
+                        />
+                      )}
+                    </Box>
+                    <Autocomplete
+                      size="small"
+                      options={directTemperedSupplierOptions}
+                      value={directTemperedCompany}
+                      onChange={(_, val) => setDirectTemperedCompany(val)}
+                      getOptionLabel={(opt) => opt?.cus_name || ''}
+                      isOptionEqualToValue={(opt, val) => Number(opt?.cus_id) === Number(val?.cus_id)}
+                      renderOption={(props, option) => (
+                        <Box component="li" {...props} key={option.cus_id} sx={{ display: 'flex', justifyContent: 'space-between', width: '100%', gap: 1 }}>
+                          <Box>
+                            <Typography sx={{ fontSize: '0.84rem', fontWeight: 700 }}>{option.cus_name}</Typography>
+                            {option.customer_category?.cus_cat_title && (
+                              <Typography sx={{ fontSize: '0.68rem', color: '#64748b' }}>
+                                {option.customer_category.cus_cat_title}
+                              </Typography>
+                            )}
+                          </Box>
+                          <Typography sx={{ fontSize: '0.78rem', fontWeight: 700, color: '#6b21a8', ml: 'auto' }}>
+                            {parseFloat(option.cus_balance || 0).toLocaleString()}
+                          </Typography>
+                        </Box>
+                      )}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          placeholder="Select Tempering Company / Supplier..."
+                          sx={{
+                            ...SALE_ENTRY_CONTROL_SX,
+                            '& .MuiOutlinedInput-root': {
+                              height: 40,
+                              bgcolor: '#faf5ff',
+                              '& fieldset': { borderColor: '#a855f7', borderWidth: '1.5px' },
+                              '&:hover fieldset': { borderColor: '#7c3aed' },
+                            },
+                          }}
+                        />
+                      )}
+                    />
                   </Box>
                 )}
 
@@ -8369,6 +8614,75 @@ function SalesPageContent() {
                     }}
                   />
                 </Box>
+
+                {/* DIRECT TEMPERED: COMPANY SIZE RETURNED (SQ FT) & COMPANY RATE */}
+                {isDirectTemperedMode && (
+                  <>
+                    <Box sx={SALE_ENTRY_CELL_SX}>
+                      <Typography sx={{ ...SALE_ENTRY_LABEL_SX, color: '#6b21a8', fontWeight: 800 }}>
+                        COMP. SIZE (SQ FT)
+                      </Typography>
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        id="sale-company-qty-input"
+                        placeholder={productFormData.quantity ? String(productFormData.quantity) : 'Company SqFt'}
+                        value={productFormData.company_qnty ?? ''}
+                        onChange={(e) => setProductFormData((prev) => ({ ...prev, company_qnty: e.target.value }))}
+                        onFocus={(e) => e.target.select()}
+                        inputProps={{ step: 'any', min: 0 }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const compRateEl = document.getElementById('sale-company-rate-input');
+                            if (compRateEl) compRateEl.focus();
+                          }
+                        }}
+                        sx={{
+                          ...SALE_ENTRY_CONTROL_SX,
+                          '& .MuiOutlinedInput-root': {
+                            bgcolor: '#faf5ff',
+                            '& fieldset': { borderColor: '#a855f7' },
+                          },
+                          '& .MuiInputBase-input': { fontWeight: 800, color: '#581c87' },
+                        }}
+                      />
+                    </Box>
+
+                    <Box sx={SALE_ENTRY_CELL_SX}>
+                      <Typography sx={{ ...SALE_ENTRY_LABEL_SX, color: '#6b21a8', fontWeight: 800 }}>
+                        COMP. RATE (COST)
+                      </Typography>
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        id="sale-company-rate-input"
+                        placeholder="Company Rate"
+                        value={productFormData.company_rate ?? ''}
+                        onChange={(e) => setProductFormData((prev) => ({ ...prev, company_rate: e.target.value }))}
+                        onFocus={(e) => e.target.select()}
+                        inputProps={{ step: 'any', min: 0 }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const rateInput = document.getElementById('sale-rate-input');
+                            if (rateInput) rateInput.focus();
+                          }
+                        }}
+                        sx={{
+                          ...SALE_ENTRY_CONTROL_SX,
+                          '& .MuiOutlinedInput-root': {
+                            bgcolor: '#faf5ff',
+                            '& fieldset': { borderColor: '#a855f7' },
+                          },
+                          '& .MuiInputBase-input': { fontWeight: 800, color: '#581c87' },
+                        }}
+                      />
+                    </Box>
+                  </>
+                )}
 
                 {/* SALE RATE */}
                 <Box sx={SALE_ENTRY_CELL_SX}>
@@ -8956,6 +9270,12 @@ function SalesPageContent() {
                       <TableCell sx={{ fontWeight: 'bold', py: 1, color: 'white', width: 65 }} align="center">Pcs</TableCell>
                       <TableCell sx={{ fontWeight: 'bold', py: 1, color: 'white', minWidth: 135 }} align="center">Calc / Avail (W×H)</TableCell>
                       <TableCell sx={{ fontWeight: 'bold', py: 1, color: 'white', width: 95 }} align="center">Qty (Sq Ft)</TableCell>
+                      {isDirectTemperedMode && (
+                        <>
+                          <TableCell sx={{ fontWeight: 'bold', py: 1, color: '#f3e8ff !important', bgcolor: '#6b21a8 !important', width: 105 }} align="center">Comp Qty (SqFt)</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', py: 1, color: '#f3e8ff !important', bgcolor: '#6b21a8 !important', width: 95 }} align="right">Comp Rate</TableCell>
+                        </>
+                      )}
                       <TableCell sx={{ fontWeight: 'bold', py: 1, color: 'white', minWidth: 140 }}>Ad On&apos;s</TableCell>
                       <TableCell sx={{ fontWeight: 'bold', py: 1, color: 'white', width: 95 }} align="right">Glass Rate</TableCell>
                       <TableCell sx={{ fontWeight: 'bold', py: 1, color: 'white', width: 90 }} align="right">Glass Total</TableCell>
@@ -8969,7 +9289,7 @@ function SalesPageContent() {
                   <TableBody>
                     {productTableData.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={15} align="center" sx={{ py: 4 }}>
+                        <TableCell colSpan={isDirectTemperedMode ? 17 : 15} align="center" sx={{ py: 4 }}>
                           <Typography variant="body2" color="text.secondary">
                             No products added yet
                           </Typography>
@@ -9315,6 +9635,62 @@ function SalesPageContent() {
                                 inputProps={{ min: 0.01, step: 'any', ...gridNavProps(index, 'quantity') }}
                               />
                             </TableCell>
+                            {isDirectTemperedMode && (
+                              <>
+                                <TableCell sx={{ py: 1, bgcolor: 'rgba(124, 58, 237, 0.06)' }} align="center">
+                                  <TextField
+                                    size="small"
+                                    type="number"
+                                    value={product.company_qnty ?? product.quantity ?? ''}
+                                    placeholder={String(product.quantity ?? '')}
+                                    onChange={(e) => updateRowCompanyField(product.id, 'company_qnty', e.target.value)}
+                                    onFocus={(e) => {
+                                      e.target.select();
+                                      setActiveRowId(product.id);
+                                    }}
+                                    sx={{
+                                      width: 88,
+                                      '& .MuiInputBase-input': {
+                                        padding: '5px 6px',
+                                        textAlign: 'center',
+                                        fontWeight: 800,
+                                        fontSize: '0.88rem',
+                                        color: '#581c87',
+                                        bgcolor: '#faf5ff',
+                                        borderRadius: '4px',
+                                      },
+                                    }}
+                                    inputProps={{ min: 0, step: 'any', ...gridNavProps(index, 'company_qnty') }}
+                                  />
+                                </TableCell>
+                                <TableCell sx={{ py: 1, bgcolor: 'rgba(124, 58, 237, 0.06)' }} align="right">
+                                  <TextField
+                                    size="small"
+                                    type="number"
+                                    value={product.company_rate ?? ''}
+                                    placeholder="0"
+                                    onChange={(e) => updateRowCompanyField(product.id, 'company_rate', e.target.value)}
+                                    onFocus={(e) => {
+                                      e.target.select();
+                                      setActiveRowId(product.id);
+                                    }}
+                                    sx={{
+                                      width: 84,
+                                      '& .MuiInputBase-input': {
+                                        padding: '5px 6px',
+                                        textAlign: 'right',
+                                        fontWeight: 800,
+                                        fontSize: '0.88rem',
+                                        color: '#581c87',
+                                        bgcolor: '#faf5ff',
+                                        borderRadius: '4px',
+                                      },
+                                    }}
+                                    inputProps={{ min: 0, step: 'any', ...gridNavProps(index, 'company_rate') }}
+                                  />
+                                </TableCell>
+                              </>
+                            )}
                             <TableCell sx={{ py: 1 }}>
                               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, alignItems: 'center' }}>
                                 {Array.isArray(product.selected_addons) && product.selected_addons.map(addon => {
@@ -9531,7 +9907,7 @@ function SalesPageContent() {
                     )}
                     {productTableData.length > 0 && (
                       <TableRow sx={{ bgcolor: '#1b5e20', borderTop: '2px solid #dee2e6', '& td': { bgcolor: '#1b5e20 !important', color: 'white !important' } }}>
-                        <TableCell colSpan={8} sx={{ py: 1.5, fontWeight: 800, textAlign: 'right', fontSize: '0.95rem' }}>
+                        <TableCell colSpan={isDirectTemperedMode ? 10 : 8} sx={{ py: 1.5, fontWeight: 800, textAlign: 'right', fontSize: '0.95rem' }}>
                           Summary Totals:
                         </TableCell>
                         <TableCell align="right" sx={{ py: 1.5, fontWeight: 800, fontSize: '0.85rem', color: '#e2e8f0 !important' }}>
@@ -9552,6 +9928,65 @@ function SalesPageContent() {
                   </TableBody>
                 </Table>
               </TableContainer>
+
+              {/* Direct Tempered Live Profit & Company Cost Summary (internal preview only) */}
+              {isDirectTemperedMode && productTableData.length > 0 && (
+                <Paper
+                  elevation={0}
+                  sx={{
+                    mb: 2,
+                    p: 1.75,
+                    borderRadius: 2,
+                    bgcolor: '#faf5ff',
+                    border: '1.5px solid #c084fc',
+                  }}
+                >
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1 }}>
+                    <Typography sx={{ fontWeight: 800, fontSize: '0.86rem', color: '#581c87' }}>
+                      🔥 Direct Tempered Summary {directTemperedCompany?.cus_name ? `— Supplier: ${directTemperedCompany.cus_name}` : '— Select Tempering Company above'}
+                    </Typography>
+                    <Chip
+                      size="small"
+                      label="Direct Transfer · No Stock Deduction"
+                      sx={{ fontWeight: 800, fontSize: '0.7rem', bgcolor: '#f3e8ff', color: '#6b21a8', border: '1px solid #d8b4fe' }}
+                    />
+                  </Box>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(5, 1fr)' }, gap: 1.25 }}>
+                    <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: '#ffffff', border: '1px solid #e9d5ff' }}>
+                      <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748b' }}>CUSTOMER BILLED</Typography>
+                      <Typography sx={{ fontSize: '0.92rem', fontWeight: 900, color: '#0f172a' }}>
+                        {directTemperedSummary.customerQty} SqFt · Rs {directTemperedSummary.customerTotal.toLocaleString()}
+                      </Typography>
+                    </Box>
+                    <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: '#ffffff', border: '1px solid #e9d5ff' }}>
+                      <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, color: '#6b21a8' }}>COMPANY RETURNED</Typography>
+                      <Typography sx={{ fontSize: '0.92rem', fontWeight: 900, color: '#6b21a8' }}>
+                        {directTemperedSummary.companyQty} SqFt · Rs {directTemperedSummary.companyCost.toLocaleString()}
+                      </Typography>
+                    </Box>
+                    <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: '#ffffff', border: '1px solid #e9d5ff' }}>
+                      <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, color: '#0369a1' }}>RATE MARGIN PROFIT</Typography>
+                      <Typography sx={{ fontSize: '0.92rem', fontWeight: 900, color: '#0369a1' }}>
+                        Rs {directTemperedSummary.rateMarginProfit.toLocaleString()}
+                      </Typography>
+                    </Box>
+                    <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: '#ffffff', border: '1px solid #e9d5ff' }}>
+                      <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, color: '#b45309' }}>
+                        SAVED SIZE ({directTemperedSummary.savedQty} SqFt)
+                      </Typography>
+                      <Typography sx={{ fontSize: '0.92rem', fontWeight: 900, color: '#b45309' }}>
+                        Rs {directTemperedSummary.savedQtyProfit.toLocaleString()}
+                      </Typography>
+                    </Box>
+                    <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: '#ecfdf5', border: '1.5px solid #34d399' }}>
+                      <Typography sx={{ fontSize: '0.68rem', fontWeight: 800, color: '#065f46' }}>TOTAL PROFIT</Typography>
+                      <Typography sx={{ fontSize: '1rem', fontWeight: 900, color: '#047857' }}>
+                        Rs {directTemperedSummary.totalProfit.toLocaleString()}
+                      </Typography>
+                    </Box>
+                  </Box>
+                </Paper>
+              )}
 
               {/* Payment Details */}
               <Box sx={{ mt: 2, p: 2, display: 'flex', gap: 2, flexWrap: 'wrap' }}>
@@ -11542,7 +11977,15 @@ function SalesPageContent() {
                           </TableCell>
                           <TableCell align="center">
                             <Chip
-                              label={`${sale.bill_type || 'BILL'}${sale.reference?.includes('[Whole sale]') ? ' • WHOLESALE' : sale.reference?.includes('[Retail]') ? ' • RETAIL' : ''}`}
+                              label={`${sale.bill_type || 'BILL'}${
+                                Number(sale.is_direct_tempered) === 1 || sale.reference?.includes('[Direct Tempered]')
+                                  ? ' • DIRECT TEMPERED'
+                                  : sale.reference?.includes('[Whole sale]')
+                                    ? ' • WHOLESALE'
+                                    : sale.reference?.includes('[Retail]')
+                                      ? ' • RETAIL'
+                                      : ''
+                              }`}
                               size="small"
                               sx={{
                                 height: 22,
@@ -11837,7 +12280,17 @@ function SalesPageContent() {
                     <Typography sx={{ fontSize: '10px', fontWeight: 'bold' }}>Sale ID: {currentBillData.sale_id}</Typography>
                   )}
                   <Typography sx={{ fontSize: '10px', fontWeight: 'bold' }}>
-                    Type: {currentBillData.bill_type || 'BILL'}{currentBillData.bill_price_type ? ` (${currentBillData.bill_price_type})` : currentBillData.reference?.includes('[Whole sale]') ? ' (Whole sale)' : currentBillData.reference?.includes('[Retail]') ? ' (Retail)' : ''}
+                    Type: {currentBillData.bill_type || 'BILL'}{
+                      currentBillData.bill_price_type
+                        ? ` (${currentBillData.bill_price_type})`
+                        : Number(currentBillData.is_direct_tempered) === 1 || currentBillData.reference?.includes('[Direct Tempered]')
+                          ? ' (Direct Tempered)'
+                          : currentBillData.reference?.includes('[Whole sale]')
+                            ? ' (Whole sale)'
+                            : currentBillData.reference?.includes('[Retail]')
+                              ? ' (Retail)'
+                              : ''
+                    }
                   </Typography>
                   <Typography sx={{ fontSize: '10px', fontWeight: 'bold' }}>
                     Date: {formatDatePK(currentBillData?.created_at) || '—'}

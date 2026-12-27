@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, sqlTableName, sqlBranchWhere } from '@/lib/prisma';
 import { initBranchScope } from '@/lib/branch-server';
 import { ensureProductTempCostColumn } from '@/lib/product-tempered-cost';
+import { ensureDirectTemperedColumns } from '@/lib/direct-tempered';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,6 +29,7 @@ export async function GET(request) {
 
   try {
     await ensureProductTempCostColumn(prisma);
+    await ensureDirectTemperedColumns(prisma);
     const rows = await prisma.$queryRaw`
       SELECT
         period,
@@ -40,10 +42,15 @@ export async function GET(request) {
           MAX(CAST(s.total_amount - s.shipping_amount - s.labour_charges AS DECIMAL(18,2))) AS revenue,
           COALESCE(SUM(CAST(
             CASE
+              WHEN COALESCE(s.is_direct_tempered, 0) = 1
+                THEN COALESCE(NULLIF(sd.company_rate, 0), NULLIF(p.pro_temp_cost_price, 0), NULLIF(p.pro_cost_price, 0), NULLIF(p.pro_crate, 0), NULLIF(p.pro_baser_price, 0), 0)
+                     * COALESCE(sd.company_qnty, sd.qnty, 0)
               WHEN COALESCE(sd.is_tempered, 0) = 1
                 THEN COALESCE(NULLIF(p.pro_temp_cost_price, 0), NULLIF(p.pro_cost_price, 0), NULLIF(p.pro_crate, 0), NULLIF(p.pro_baser_price, 0), 0)
+                     * COALESCE(sd.qnty, 0)
               ELSE COALESCE(NULLIF(p.pro_cost_price, 0), NULLIF(p.pro_crate, 0), NULLIF(p.pro_baser_price, 0), 0)
-            END * COALESCE(sd.qnty, 0)
+                   * COALESCE(sd.qnty, 0)
+            END
           AS DECIMAL(18,2))), 0) AS cost
         FROM ${sales} s
         LEFT JOIN ${saleDetails} sd ON s.sale_id = sd.sale_id

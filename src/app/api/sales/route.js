@@ -12,6 +12,12 @@ import { fetchPaginatedSalesList } from '@/lib/sales-list-query';
 import { logActivity, AUDIT_ACTIONS, AUDIT_MODULES } from '@/lib/audit-logger';
 import { withCache, invalidateCache } from '@/lib/server-cache';
 import { resolveEffectiveCashAccount } from '@/lib/user-cash-account-server';
+import {
+  ensureDirectTemperedColumns,
+  isDirectTemperedValue,
+  saveDirectTemperedMetadata,
+  attachDirectTemperedMetadata,
+} from '@/lib/direct-tempered';
 
 const SPECIAL_ACCOUNTS_CACHE_TTL_MS = 10 * 60_000;
 const saleLog = () => { };
@@ -899,7 +905,8 @@ export async function GET(request) {
         };
 
         const saleWithTempered = await attachSaleDetailTempered(prisma, saleWithBillNumber);
-        return NextResponse.json(saleWithTempered);
+        const saleWithDT = await attachDirectTemperedMetadata(prisma, saleWithTempered);
+        return NextResponse.json(saleWithDT);
       } catch (prismaError) {
         console.error('❌ Prisma error:', prismaError.code, prismaError.message);
 
@@ -1277,7 +1284,8 @@ export async function GET(request) {
 
         saleLog('✅ Sales fetched via Prisma:', sales.length);
         const salesWithTempered = await attachSaleDetailTempered(prisma, salesWithBillNumber);
-        return NextResponse.json(salesWithTempered);
+        const salesWithDT = await attachDirectTemperedMetadata(prisma, salesWithTempered);
+        return NextResponse.json(salesWithDT);
       } catch (prismaError) {
         console.error('❌ Prisma error:', prismaError.code, prismaError.message);
         // If datetime parsing error or store_id column doesn't exist, use raw SQL
@@ -1654,6 +1662,25 @@ export async function POST(request) {
     // Check if this is a quotation or order-like record (skip stock checks)
     const isQuotation = bill_type === 'QUOTATION';
     const isOrder = bill_type === 'ORDER' || bill_type === 'ORDER_TRASH';
+    const isDirectTempered = isDirectTemperedValue(body);
+    const parsedCompanyCusId = isDirectTempered && body.company_cus_id ? parseInt(body.company_cus_id, 10) : null;
+    const directTemperedCompanyQty = isDirectTempered
+      ? saleDetailsList.reduce((sum, d) => {
+          const cq = d?.company_qnty != null && d.company_qnty !== '' && !Number.isNaN(parseFloat(d.company_qnty))
+            ? parseFloat(d.company_qnty)
+            : (parseFloat(d?.qnty || 0) || 0);
+          return sum + cq;
+        }, 0)
+      : 0;
+    const directTemperedCompanyTotal = isDirectTempered
+      ? saleDetailsList.reduce((sum, d) => {
+          const cq = d?.company_qnty != null && d.company_qnty !== '' && !Number.isNaN(parseFloat(d.company_qnty))
+            ? parseFloat(d.company_qnty)
+            : (parseFloat(d?.qnty || 0) || 0);
+          const cr = parseFloat(d?.company_rate || 0) || 0;
+          return sum + (cq * cr);
+        }, 0)
+      : 0;
 
     // When the client sends total `payment` but leaves cash_payment/bank_payment at 0, infer split from payment_type
     const payValNorm = parseFloat(payment) || 0;
@@ -1700,9 +1727,10 @@ export async function POST(request) {
     saleLog(`   bill_type: ${bill_type}`);
     saleLog(`   Customer ID: ${cus_id}`);
 
-    // Ensure is_tempered and tempered_stock_quantity columns exist BEFORE transaction (MySQL DDL must run outside tx)
+    // Ensure is_tempered, tempered_stock_quantity, and Direct Tempered columns exist BEFORE transaction (MySQL DDL must run outside tx)
     await ensureSaleDetailTemperedColumn(prisma);
     await ensureStoreStocksTemperedColumn(prisma);
+    await ensureDirectTemperedColumns(prisma);
 
     // Use transaction to ensure data consistency
     const result = await prisma.$transaction(async (tx) => {
@@ -1711,6 +1739,7 @@ export async function POST(request) {
         cus_id,
         debit_account_id ? parseInt(debit_account_id) : null,
         credit_account_id ? parseInt(credit_account_id) : null,
+        parsedCompanyCusId,
         specialAccounts?.cash?.cus_id,
         specialAccounts?.bank?.cus_id,
         specialAccounts?.sundryCreditors?.cus_id,
@@ -1912,6 +1941,14 @@ export async function POST(request) {
         await saveSaleDetailTempered(tx, sale.sale_id, saleDetailsList);
       }
 
+      if (isDirectTempered) {
+        await saveDirectTemperedMetadata(tx, sale.sale_id, {
+          isDirectTempered: true,
+          companyCusId: parsedCompanyCusId,
+          saleDetails: saleDetailsList,
+        });
+      }
+
       // Create split payments if provided
       saleLog('💰 Split payments received:', split_payments);
       saleLog('💰 Split payments length:', split_payments?.length);
@@ -1934,9 +1971,9 @@ export async function POST(request) {
         saleLog('⚠️ No split payments to create - array is', split_payments === null ? 'NULL' : split_payments === undefined ? 'UNDEFINED' : 'EMPTY');
       }
 
-      // isQuotation and isOrder are already defined above (before transaction)
-      // Update store stock quantities (instead of global product stock) - Skip for quotations, orders, and hardware-only bills
-      if (!isQuotation && !isOrder && store_id && saleDetailsList.length > 0) {
+      // isQuotation, isOrder, and isDirectTempered are already defined above (before transaction)
+      // Update store stock quantities (instead of global product stock) - Skip for quotations, orders, Direct Tempered, and hardware-only bills
+      if (!isQuotation && !isOrder && !isDirectTempered && store_id && saleDetailsList.length > 0) {
         await bulkUpdateStoreStock(store_id, saleDetailsList, 'decrement', validatedUpdatedBy, tx);
       }
 
@@ -2296,6 +2333,30 @@ export async function POST(request) {
             ledgerEntries.push(transportEntry);
 
             saleLog(`🚚 Transport Entry: Account=${transportAccount.cus_name}, Credit=${transportAmount}, Closing=${transportEntry.closing_balance}`);
+          }
+        }
+
+        // 5b. Direct Tempered Tempering Company / Supplier ledger CREDIT entry (Company Qty × Company Rate)
+        if (isDirectTempered && parsedCompanyCusId && directTemperedCompanyTotal > 0.009) {
+          const companyAccount = accountMap.get(parsedCompanyCusId) || await tx.customer.findUnique({ where: { cus_id: parsedCompanyCusId } });
+          if (companyAccount) {
+            const companyOpening = await getRunningBalanceForAccount(companyAccount.cus_id);
+            const cAmt = Number(directTemperedCompanyTotal.toFixed(2));
+            const companyEntry = createLedgerEntry({
+              cus_id: companyAccount.cus_id,
+              opening_balance: companyOpening,
+              debit_amount: 0,
+              credit_amount: cAmt,
+              closing_balance: Number((companyOpening + cAmt).toFixed(2)),
+              bill_no: sale.sale_id.toString(),
+              trnx_type: 'CREDIT',
+              ledger_type: 'Direct Tempered',
+              details: `Direct Tempered Supply - Sale #${sale.sale_id} - Customer: ${customer?.cus_name || 'Customer'} (${directTemperedCompanyQty.toFixed(2)} SqFt)`,
+              payments: 0,
+              updated_by: validatedUpdatedBy,
+              account_nature: ACCOUNT_NATURE.PAYABLE
+            });
+            ledgerEntries.push(companyEntry);
           }
         }
 
@@ -2831,6 +2892,26 @@ export async function PUT(request) {
     const isQuotationFromBody = bill_type === 'QUOTATION';
     const isOrder = bill_type === 'ORDER' || bill_type === 'ORDER_TRASH';
     const isSkipLedger = isQuotationFromBody;
+    const isDirectTempered = isDirectTemperedValue(body);
+    const parsedCompanyCusId = isDirectTempered && body.company_cus_id ? parseInt(body.company_cus_id, 10) : null;
+    const putDetailsPreview = Array.isArray(sale_details) ? sale_details : [];
+    const directTemperedCompanyQty = isDirectTempered
+      ? putDetailsPreview.reduce((sum, d) => {
+          const cq = d?.company_qnty != null && d.company_qnty !== '' && !Number.isNaN(parseFloat(d.company_qnty))
+            ? parseFloat(d.company_qnty)
+            : (parseFloat(d?.qnty || 0) || 0);
+          return sum + cq;
+        }, 0)
+      : 0;
+    const directTemperedCompanyTotal = isDirectTempered
+      ? putDetailsPreview.reduce((sum, d) => {
+          const cq = d?.company_qnty != null && d.company_qnty !== '' && !Number.isNaN(parseFloat(d.company_qnty))
+            ? parseFloat(d.company_qnty)
+            : (parseFloat(d?.qnty || 0) || 0);
+          const cr = parseFloat(d?.company_rate || 0) || 0;
+          return sum + (cq * cr);
+        }, 0)
+      : 0;
 
     // Normalize effective cash/bank amounts
     const payValNorm = parseFloat(payment) || 0;
@@ -2855,17 +2936,20 @@ export async function PUT(request) {
     let existingSale = null;
     let targetCreatedAt = new Date();
 
-    // Ensure is_tempered and tempered_stock_quantity columns exist BEFORE transaction
+    // Ensure is_tempered, tempered_stock_quantity, and Direct Tempered columns exist BEFORE transaction
     await ensureSaleDetailTemperedColumn(prisma);
     await ensureStoreStocksTemperedColumn(prisma);
+    await ensureDirectTemperedColumns(prisma);
 
     let oldSaleDetailTemperedMap = new Map();
+    let oldSaleWasDirectTempered = false;
     try {
-      const oldTempRows = await prisma.$queryRawUnsafe(
-        'SELECT sale_detail_id, is_tempered FROM sale_details WHERE sale_id = ?',
-        Number(id)
-      );
+      const [oldTempRows, oldDtRows] = await Promise.all([
+        prisma.$queryRawUnsafe('SELECT sale_detail_id, is_tempered FROM sale_details WHERE sale_id = ?', Number(id)),
+        prisma.$queryRawUnsafe('SELECT is_direct_tempered, reference FROM sales WHERE sale_id = ? LIMIT 1', Number(id)),
+      ]);
       oldSaleDetailTemperedMap = new Map((oldTempRows || []).map((r) => [Number(r.sale_detail_id), Number(r.is_tempered) === 1]));
+      oldSaleWasDirectTempered = isDirectTemperedValue(oldDtRows?.[0] || {});
     } catch (_) { /* fallback */ }
 
     const result = await prisma.$transaction(async (tx) => {
@@ -3025,11 +3109,12 @@ export async function PUT(request) {
       // 3. UPDATE SALE RECORD & DETAILS
       // ═══════════════════════════════════════════
 
-      // 3a. Restore store stock from old sale details
+      // 3a. Restore store stock from old sale details (skip if old sale was Direct Tempered / Quotation / Order)
       const wasStockDeducted =
         existingSale.bill_type !== 'QUOTATION' &&
         existingSale.bill_type !== 'ORDER' &&
-        existingSale.bill_type !== 'ORDER_TRASH';
+        existingSale.bill_type !== 'ORDER_TRASH' &&
+        !oldSaleWasDirectTempered;
 
       if (existingSale.store_id && wasStockDeducted) {
         const stockRestorePromises = existingSale.sale_details.map(async detail => {
@@ -3095,6 +3180,12 @@ export async function PUT(request) {
         await saveSaleDetailTempered(tx, sale.sale_id, putSaleDetailsList);
       }
 
+      await saveDirectTemperedMetadata(tx, sale.sale_id, {
+        isDirectTempered,
+        companyCusId: parsedCompanyCusId,
+        saleDetails: putSaleDetailsList,
+      });
+
       // 3e. Delete and recreate split payments
       await tx.splitPayment.deleteMany({ where: { sale_id: id } });
 
@@ -3114,11 +3205,11 @@ export async function PUT(request) {
         await Promise.all(splitPaymentPromises);
       }
 
-      // 3f. Update store stock with new quantities
+      // 3f. Update store stock with new quantities (skip for quotations, orders, and Direct Tempered)
       const isNewBillQuotationOrOrder =
         bill_type === 'QUOTATION' || bill_type === 'ORDER' || bill_type === 'ORDER_TRASH';
 
-      if (!isNewBillQuotationOrOrder && finalStoreId && putSaleDetailsList.length > 0) {
+      if (!isNewBillQuotationOrOrder && !isDirectTempered && finalStoreId && putSaleDetailsList.length > 0) {
         const storeStockUpdatePromises = putSaleDetailsList.map(async detail => {
           const isTempered = detail.is_tempered === true || Number(detail.is_tempered) === 1;
           await updateStoreStock(finalStoreId, detail.pro_id, parseFloat(detail.qnty || 0), 'decrement', validatedUpdatedBy, tx, isTempered);
@@ -3459,6 +3550,31 @@ export async function PUT(request) {
             ledgerEntries.push(transportEntry);
 
             saleLog(`   🚚 Transport Credit: Account=${transportAccount.cus_name}, Amount=${transportAmount}`);
+          }
+        }
+
+        // ── 4f-1b. Direct Tempered Tempering Company / Supplier ledger CREDIT entry ──
+        if (isDirectTempered && parsedCompanyCusId && directTemperedCompanyTotal > 0.009) {
+          const companyAccount = await tx.customer.findUnique({ where: { cus_id: parsedCompanyCusId } });
+          if (companyAccount) {
+            const currentCompanyBalance = await getRunningBalanceForAccount(companyAccount.cus_id);
+            const cAmt = Number(directTemperedCompanyTotal.toFixed(2));
+            const companyEntry = createLedgerEntry({
+              cus_id: companyAccount.cus_id,
+              opening_balance: currentCompanyBalance,
+              debit_amount: 0,
+              credit_amount: cAmt,
+              closing_balance: Number((currentCompanyBalance + cAmt).toFixed(2)),
+              bill_no: sale.sale_id.toString(),
+              trnx_type: 'CREDIT',
+              ledger_type: 'Direct Tempered',
+              details: `Direct Tempered Supply - Sale #${sale.sale_id} - Customer: ${freshCustomer.cus_name} (${directTemperedCompanyQty.toFixed(2)} SqFt)`,
+              payments: 0,
+              updated_by: validatedUpdatedBy,
+              account_nature: ACCOUNT_NATURE.PAYABLE
+            });
+            ledgerEntries.push(companyEntry);
+            affectedCusIds.add(companyAccount.cus_id);
           }
         }
 
@@ -3868,14 +3984,17 @@ export async function DELETE(request) {
     // Ensure columns exist BEFORE transaction
     await ensureSaleDetailTemperedColumn(prisma);
     await ensureStoreStocksTemperedColumn(prisma);
+    await ensureDirectTemperedColumns(prisma);
 
     let deleteSaleDetailTemperedMap = new Map();
+    let deleteSaleWasDirectTempered = false;
     try {
-      const delTempRows = await prisma.$queryRawUnsafe(
-        'SELECT sale_detail_id, is_tempered FROM sale_details WHERE sale_id = ?',
-        Number(id)
-      );
+      const [delTempRows, delDtRows] = await Promise.all([
+        prisma.$queryRawUnsafe('SELECT sale_detail_id, is_tempered FROM sale_details WHERE sale_id = ?', Number(id)),
+        prisma.$queryRawUnsafe('SELECT is_direct_tempered, reference FROM sales WHERE sale_id = ? LIMIT 1', Number(id)),
+      ]);
       deleteSaleDetailTemperedMap = new Map((delTempRows || []).map((r) => [Number(r.sale_detail_id), Number(r.is_tempered) === 1]));
+      deleteSaleWasDirectTempered = isDirectTemperedValue(delDtRows?.[0] || {});
     } catch (_) { /* fallback */ }
 
     // Use transaction to ensure data consistency
@@ -3893,11 +4012,12 @@ export async function DELETE(request) {
       }
 
       // Restore store stock quantities
-      // Only restore if it wasn't a QUOTATION or ORDER-like type (which don't deduct stock)
+      // Only restore if it wasn't a QUOTATION, ORDER-like type, or Direct Tempered (which don't deduct stock)
       const shouldRestoreStock =
         existingSale.bill_type !== 'QUOTATION' &&
         existingSale.bill_type !== 'ORDER' &&
-        existingSale.bill_type !== 'ORDER_TRASH';
+        existingSale.bill_type !== 'ORDER_TRASH' &&
+        !deleteSaleWasDirectTempered;
 
       if (existingSale.store_id && shouldRestoreStock) {
         const stockRestorePromises = existingSale.sale_details.map(async detail => {
