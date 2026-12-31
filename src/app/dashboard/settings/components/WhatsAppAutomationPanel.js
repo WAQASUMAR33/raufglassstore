@@ -20,6 +20,10 @@ import {
   Shield as ShieldIcon,
   Close as CloseIcon,
   AttachFile as AttachIcon,
+  Lock as LockIcon,
+  LockOpen as LockOpenIcon,
+  Visibility as VisibilityIcon,
+  VisibilityOff as VisibilityOffIcon,
 } from '@mui/icons-material';
 import {
   isLocalBridgeProvider,
@@ -36,6 +40,61 @@ function randomInt(min, max) {
 }
 
 export default function WhatsAppAutomationPanel({ showSnackbar }) {
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [lockPassword, setLockPassword] = useState('');
+  const [showLockPassword, setShowLockPassword] = useState(false);
+  const [unlockLoading, setUnlockLoading] = useState(false);
+  const [unlockError, setUnlockError] = useState('');
+
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && sessionStorage.getItem('wa_settings_unlocked') === '1') {
+        setIsUnlocked(true);
+      }
+    } catch { /* ignore */ }
+  }, []);
+
+  const handleUnlockSubmit = async (e) => {
+    e?.preventDefault();
+    if (!lockPassword) {
+      setUnlockError('Please enter the password');
+      return;
+    }
+    setUnlockLoading(true);
+    setUnlockError('');
+    try {
+      const res = await fetch('/api/whatsapp/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: lockPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setIsUnlocked(true);
+        setLockPassword('');
+        setUnlockError('');
+        try {
+          sessionStorage.setItem('wa_settings_unlocked', '1');
+        } catch { /* ignore */ }
+      } else {
+        setUnlockError(data.error || 'Incorrect password');
+      }
+    } catch {
+      setUnlockError('Could not verify password. Please try again.');
+    } finally {
+      setUnlockLoading(false);
+    }
+  };
+
+  const handleLockSettings = () => {
+    setIsUnlocked(false);
+    setLockPassword('');
+    setUnlockError('');
+    try {
+      sessionStorage.removeItem('wa_settings_unlocked');
+    } catch { /* ignore */ }
+  };
+
   const [waConfig, setWaConfig] = useState({
     is_enabled: true,
     provider_mode: 'LOCAL_FREE',
@@ -164,9 +223,10 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
   }, []);
 
   useEffect(() => {
+    if (!isUnlocked) return;
     loadSettings();
     loadCustomersForBulk();
-  }, [loadSettings, loadCustomersForBulk]);
+  }, [isUnlocked, loadSettings, loadCustomersForBulk]);
 
   // Auto-poll QR dialog every 2.5s until linked
   useEffect(() => {
@@ -468,6 +528,105 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
 
   const antiBan = waConnection?.antiBan;
 
+  if (!isUnlocked) {
+    return (
+      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', py: 6, px: 2 }}>
+        <Card
+          variant="outlined"
+          sx={{
+            maxWidth: 420,
+            width: '100%',
+            p: 3.5,
+            borderRadius: 3,
+            boxShadow: '0 8px 30px rgba(15, 23, 42, 0.06)',
+          }}
+        >
+          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', mb: 2.5 }}>
+            <Box
+              sx={{
+                width: 56,
+                height: 56,
+                borderRadius: '50%',
+                bgcolor: '#dcfce7',
+                color: '#15803d',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                mb: 1.5,
+              }}
+            >
+              <LockIcon sx={{ fontSize: 28 }} />
+            </Box>
+            <Typography variant="h6" sx={{ fontWeight: 800 }}>
+              WhatsApp Settings Locked
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              Enter the password to access WhatsApp gateway configuration and bulk messaging.
+            </Typography>
+          </Box>
+
+          <Box component="form" onSubmit={handleUnlockSubmit}>
+            <Stack spacing={2}>
+              {unlockError && (
+                <Alert severity="error" sx={{ borderRadius: 2, py: 0.25 }}>
+                  {unlockError}
+                </Alert>
+              )}
+              <TextField
+                fullWidth
+                size="small"
+                autoFocus
+                label="Password"
+                type={showLockPassword ? 'text' : 'password'}
+                value={lockPassword}
+                onChange={(e) => {
+                  setLockPassword(e.target.value);
+                  if (unlockError) setUnlockError('');
+                }}
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <LockIcon fontSize="small" color="action" />
+                    </InputAdornment>
+                  ),
+                  endAdornment: (
+                    <InputAdornment position="end">
+                      <IconButton
+                        size="small"
+                        onClick={() => setShowLockPassword((v) => !v)}
+                        edge="end"
+                        aria-label="Toggle password visibility"
+                      >
+                        {showLockPassword ? <VisibilityOffIcon fontSize="small" /> : <VisibilityIcon fontSize="small" />}
+                      </IconButton>
+                    </InputAdornment>
+                  ),
+                }}
+              />
+              <Button
+                type="submit"
+                variant="contained"
+                fullWidth
+                disabled={unlockLoading}
+                startIcon={unlockLoading ? <CircularProgress size={16} color="inherit" /> : <LockOpenIcon />}
+                sx={{
+                  bgcolor: '#16a34a',
+                  fontWeight: 700,
+                  textTransform: 'none',
+                  borderRadius: 2,
+                  py: 1,
+                  '&:hover': { bgcolor: '#15803d' },
+                }}
+              >
+                {unlockLoading ? 'Verifying…' : 'Unlock WhatsApp Settings'}
+              </Button>
+            </Stack>
+          </Box>
+        </Card>
+      </Box>
+    );
+  }
+
   return (
     <Box sx={{ mt: 1 }}>
       <Grid container spacing={3}>
@@ -488,19 +647,31 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
                   </Typography>
                 </Box>
               </Box>
-              <Chip
-                icon={waConnection.connected ? <CheckIcon /> : undefined}
-                label={
-                  !waConfig.is_enabled
-                    ? 'Disabled'
-                    : waConnection.connected
-                      ? `Connected${waConnection.phone ? ` (+${waConnection.phone})` : ''}`
-                      : (waConnection.message || 'Not Linked')
-                }
-                color={!waConfig.is_enabled ? 'default' : waConnection.connected ? 'success' : 'warning'}
-                variant="outlined"
-                sx={{ fontWeight: 700 }}
-              />
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                <Chip
+                  icon={waConnection.connected ? <CheckIcon /> : undefined}
+                  label={
+                    !waConfig.is_enabled
+                      ? 'Disabled'
+                      : waConnection.connected
+                        ? `Connected${waConnection.phone ? ` (+${waConnection.phone})` : ''}`
+                        : (waConnection.message || 'Not Linked')
+                  }
+                  color={!waConfig.is_enabled ? 'default' : waConnection.connected ? 'success' : 'warning'}
+                  variant="outlined"
+                  sx={{ fontWeight: 700 }}
+                />
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="inherit"
+                  onClick={handleLockSettings}
+                  startIcon={<LockIcon sx={{ fontSize: 15 }} />}
+                  sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2, fontSize: '0.75rem', py: 0.45 }}
+                >
+                  Lock
+                </Button>
+              </Stack>
             </Box>
 
             {isLocal && antiBan && (
