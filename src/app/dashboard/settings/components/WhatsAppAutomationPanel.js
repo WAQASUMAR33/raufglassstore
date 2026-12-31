@@ -699,18 +699,6 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
                 </Stack>
               </Stack>
             </Card>
-
-            <Card variant="outlined" sx={{ p: 2.5, borderRadius: 2.5, bgcolor: '#f8fafc' }}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1, color: '#0f172a' }}>
-                Permanent Windows Background Setup (100% Free)
-              </Typography>
-              <Box component="ol" sx={{ m: 0, pl: 2.25, '& li': { mb: 0.75, fontSize: '0.8rem', color: '#475569' } }}>
-                <li>Run <strong><code>whatsapp-bridge\install-autostart.bat</code></strong> once on your Windows PC.</li>
-                <li>A system tray dot appears (<strong>Green</strong> = Connected, <strong>Yellow</strong> = Waiting for QR, <strong>Red</strong> = Stopped) and starts automatically on every Windows reboot.</li>
-                <li>Click <strong>Scan QR Code</strong> above and scan from WhatsApp → <strong>Linked Devices</strong>.</li>
-                <li>Session is saved permanently in <code>C:\ProgramData\RaufGlassStore\WhatsAppSession</code> — survives app restarts & logouts.</li>
-              </Box>
-            </Card>
           </Stack>
         </Grid>
 
