@@ -122,6 +122,43 @@ export async function saveWhatsAppSettings(db, settings) {
 }
 
 /**
+ * Safely parse Green-API HTTP response and produce clear, actionable error messages
+ * (including HTTP 466 Free Developer Plan 3-chat quota limit and non-JSON responses).
+ */
+async function parseGreenApiResponse(res, fallbackLabel = 'Green-API request failed') {
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = { raw: rawText };
+  }
+
+  if (res.status === 466) {
+    const allowed = Array.isArray(data?.correspondentsStatus?.description)
+      ? ` Allowed chats: ${data.correspondentsStatus.description.join(', ')}`
+      : '';
+    throw new Error(
+      `Green-API Free Plan limit (HTTP 466): Free Developer plan only allows sending to 3 whitelisted numbers. Add this number in Green-API Console or upgrade plan.${allowed}`
+    );
+  }
+
+  if (!res.ok || data.error) {
+    const detail =
+      data?.error?.message ||
+      (typeof data?.error === 'string' ? data.error : null) ||
+      data?.message ||
+      data?.correspondentsStatus?.status ||
+      data?.invokeStatus?.description ||
+      (data?.raw ? String(data.raw).slice(0, 180) : null) ||
+      `${fallbackLabel} (HTTP ${res.status})`;
+    throw new Error(detail);
+  }
+
+  return data;
+}
+
+/**
  * Send an image through the configured gateway (Green-API or UltraMsg)
  */
 export async function sendWhatsAppImageMessage({ to, image, caption = '' }, db) {
@@ -159,11 +196,7 @@ export async function sendWhatsAppImageMessage({ to, image, caption = '' }, db) 
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        console.error('Green-API error response:', data);
-        throw new Error(data.error?.message || data.error || data.message || 'Failed to send WhatsApp image via Green-API');
-      }
+      const data = await parseGreenApiResponse(res, 'Failed to send WhatsApp image via Green-API');
 
       return {
         success: true,
@@ -207,11 +240,7 @@ export async function sendWhatsAppImageMessage({ to, image, caption = '' }, db) 
       body: formData,
     });
 
-    const data = await res.json();
-    if (!res.ok || data.error) {
-      console.error('Green-API error response:', data);
-      throw new Error(data.error?.message || data.error || data.message || 'Failed to send WhatsApp image via Green-API');
-    }
+    const data = await parseGreenApiResponse(res, 'Failed to send WhatsApp image via Green-API');
 
     return {
       success: true,
@@ -281,11 +310,7 @@ export async function sendWhatsAppTextMessage({ to, text }, db) {
       }),
     });
 
-    const data = await res.json();
-    if (!res.ok || data.error) {
-      console.error('Green-API error response:', data);
-      throw new Error(data.error?.message || data.error || data.message || 'Failed to send WhatsApp message via Green-API');
-    }
+    const data = await parseGreenApiResponse(res, 'Failed to send WhatsApp message via Green-API');
 
     return {
       success: true,

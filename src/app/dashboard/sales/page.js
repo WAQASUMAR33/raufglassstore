@@ -4288,8 +4288,19 @@ function SalesPageContent() {
         setCurrentBillData(billDataForPrint);
         setReceiptDialogOpen(true);
         endSaving();
-        if (sendWhatsAppAfterSave) {
-          void handleSendWhatsApp(billDataForPrint, formSelectedCustomer?.cus_phone_no);
+        const shouldAutoSendWa =
+          sendWhatsAppAfterSave ||
+          (waSettings?.is_enabled && waSettings?.auto_send_on_sale && billType !== 'QUOTATION');
+        if (shouldAutoSendWa) {
+          const customerPhoneForAutoSend = formSelectedCustomer?.cus_phone_no || formSelectedCustomer?.cus_phone_no2 || null;
+          setTimeout(() => {
+            void handleSendWhatsApp(
+              billDataForPrint,
+              customerPhoneForAutoSend,
+              'receipt-preview',
+              { silentIfNoPhone: !sendWhatsAppAfterSave }
+            );
+          }, 500);
         }
 
         void (async () => {
@@ -5447,12 +5458,16 @@ function SalesPageContent() {
     return text;
   }, [waSettings, getBillDisplayNo]);
 
-  const handleSendWhatsApp = async (bill, customPhone, elementId = 'receipt-preview') => {
+  const handleSendWhatsApp = async (bill, customPhone, elementId = 'receipt-preview', options = {}) => {
+    const { silentIfNoPhone = false } = options || {};
     try {
       setIsSendingWhatsApp(true);
       const { captureElementToCanvas } = await import('@/lib/whatsapp-local');
       let phone = resolveBillWhatsAppPhone(bill, customPhone);
       if (!phone) {
+        if (silentIfNoPhone) {
+          return;
+        }
         const manual = window.prompt(
           'Customer phone is missing or invalid.\nEnter WhatsApp number (e.g. 0302-2133218):',
           formatCustomerPhoneDisplay(bill?.customer) !== 'N/A' ? formatCustomerPhoneDisplay(bill?.customer) : ''
@@ -5470,13 +5485,21 @@ function SalesPageContent() {
 
       const caption = buildWhatsAppBillCaption(bill);
 
-      // Locate invoice element to capture
-      const targetEl =
+      // Locate invoice element to capture (wait briefly if dialog is still mounting)
+      const findTarget = () =>
         document.getElementById(elementId) ||
         document.getElementById('receipt-preview') ||
         document.getElementById('printable-invoice') ||
         document.getElementById('whatsapp-invoice-render') ||
         document.getElementById('printable-invoice-a4');
+
+      let targetEl = findTarget();
+      if (!targetEl) {
+        for (let attempt = 0; attempt < 6 && !targetEl; attempt++) {
+          await new Promise((r) => setTimeout(r, 200));
+          targetEl = findTarget();
+        }
+      }
 
       if (!targetEl) {
         showSnackbar('Could not find invoice preview to capture image', 'error');
@@ -5490,7 +5513,8 @@ function SalesPageContent() {
         return;
       }
 
-      const base64Image = canvas.toDataURL('image/png');
+      // Use compressed JPEG so invoice upload stays fast and well under Vercel's 4.5MB limit
+      const base64Image = canvas.toDataURL('image/jpeg', 0.88);
       const res = await fetch('/api/whatsapp/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -5506,11 +5530,17 @@ function SalesPageContent() {
         }),
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { error: rawText?.slice(0, 180) || `HTTP ${res.status}` };
+      }
       if (res.ok && data.success) {
         showSnackbar(`📲 WhatsApp receipt sent successfully via Green API to ${phone}!`, 'success');
       } else {
-        const errMsg = data?.error || 'Failed to send WhatsApp message via Green API';
+        const errMsg = data?.error || `Failed to send WhatsApp message via Green API (HTTP ${res.status})`;
         console.error('Green API dispatch error:', errMsg);
         showSnackbar(`❌ ${errMsg}`, 'error');
       }
