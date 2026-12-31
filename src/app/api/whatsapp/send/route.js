@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { sendWhatsAppImageMessage, getWhatsAppSettings } from '@/lib/whatsapp-service';
+import { sendWhatsAppImageMessage, sendWhatsAppTextMessage, getWhatsAppSettings } from '@/lib/whatsapp-service';
 
 export async function POST(req) {
   try {
@@ -7,7 +7,11 @@ export async function POST(req) {
     const {
       phone,
       image,
+      text,
+      message,
       caption,
+      fileName,
+      isBulk = false,
       bill_no,
       customer_name,
       total_amount,
@@ -15,7 +19,7 @@ export async function POST(req) {
       payment,
       bill_balance,
       previous_balance,
-      total_balance
+      total_balance,
     } = body;
 
     if (!phone) {
@@ -25,25 +29,26 @@ export async function POST(req) {
       );
     }
 
+    // Text-only message path (e.g. bulk text or quick text)
     if (!image) {
-      return NextResponse.json(
-        { success: false, error: 'Image data is required.' },
-        { status: 400 }
-      );
+      const msgText = String(text || message || caption || '').trim();
+      if (!msgText) {
+        return NextResponse.json(
+          { success: false, error: 'Either image or text message is required.' },
+          { status: 400 }
+        );
+      }
+      const result = await sendWhatsAppTextMessage({ to: phone, text: msgText, isBulk: Boolean(isBulk) });
+      return NextResponse.json({ success: true, ...result });
     }
 
     const settings = await getWhatsAppSettings();
 
-    // Prepare message caption
     let finalCaption = caption;
     if (!finalCaption) {
       finalCaption = settings.custom_caption || 'Assalam-o-Alaikum, here is your bill from Zain Traders Mandi Bahauddin. Thank you for your business! Ph: 0302-2133218, 0347-7743218';
-      if (bill_no) {
-        finalCaption += `\nInvoice #${bill_no}`;
-      }
-      if (customer_name) {
-        finalCaption += `\nCustomer: ${customer_name}`;
-      }
+      if (bill_no) finalCaption += `\nInvoice #${bill_no}`;
+      if (customer_name) finalCaption += `\nCustomer: ${customer_name}`;
       const billVal = current_bill !== undefined && current_bill !== null ? current_bill : total_amount;
       if (billVal !== undefined && billVal !== null && billVal !== '') {
         finalCaption += `\nCurrent Bill: Rs. ${Math.round(Number(billVal) || 0).toLocaleString('en-US')}`;
@@ -66,6 +71,8 @@ export async function POST(req) {
       to: phone,
       image,
       caption: finalCaption,
+      fileName: fileName || 'bill-receipt.jpg',
+      isBulk: Boolean(isBulk),
     });
 
     return NextResponse.json({
@@ -73,11 +80,10 @@ export async function POST(req) {
       ...result,
     });
   } catch (err) {
-    console.error('Error sending WhatsApp invoice:', err);
+    console.error('Error sending WhatsApp message:', err);
     return NextResponse.json(
       { success: false, error: err.message || 'Failed to send WhatsApp message' },
       { status: 500 }
     );
   }
 }
-

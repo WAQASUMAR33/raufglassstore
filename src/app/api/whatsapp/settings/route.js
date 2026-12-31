@@ -10,13 +10,18 @@ export async function GET() {
       success: true,
       settings: {
         is_enabled: settings.is_enabled,
+        provider_mode: settings.provider_mode,
+        api_provider: settings.api_provider,
+        api_url: settings.api_url,
+        media_url: settings.media_url,
+        default_country_code: settings.default_country_code || '92',
         instance_id: settings.instance_id,
         api_token: settings.api_token ? `${settings.api_token.slice(0, 4)}••••••••${settings.api_token.slice(-3)}` : '',
         has_token: Boolean(settings.api_token),
         auto_send_on_sale: settings.auto_send_on_sale,
+        auto_send_bill: settings.auto_send_bill,
         custom_caption: settings.custom_caption,
-        api_provider: settings.api_provider || 'green-api',
-        api_url: settings.api_url || 'https://api.green-api.com',
+        bill_caption: settings.bill_caption,
       },
       connection: connectionStatus,
     });
@@ -31,7 +36,6 @@ export async function POST(req) {
     const body = await req.json();
     const existing = await getWhatsAppSettings();
 
-    // If api_token wasn't changed (masked or empty), retain existing token
     let apiToken = body.api_token?.trim();
     if (!apiToken || apiToken.includes('••••')) {
       apiToken = existing.api_token || '';
@@ -39,12 +43,17 @@ export async function POST(req) {
 
     await saveWhatsAppSettings(null, {
       is_enabled: body.is_enabled,
+      provider_mode: body.provider_mode,
+      api_provider: body.api_provider,
+      api_url: body.api_url,
+      media_url: body.media_url,
+      default_country_code: body.default_country_code || '92',
       instance_id: body.instance_id,
       api_token: apiToken,
       auto_send_on_sale: body.auto_send_on_sale,
-      custom_caption: body.custom_caption,
-      api_provider: body.api_provider || 'green-api',
-      api_url: body.api_url || 'https://api.green-api.com',
+      auto_send_bill: body.auto_send_bill ?? body.auto_send_on_sale,
+      custom_caption: body.custom_caption ?? body.bill_caption,
+      bill_caption: body.bill_caption ?? body.custom_caption,
     });
 
     const connection = await checkWhatsAppConnection();
@@ -59,4 +68,3 @@ export async function POST(req) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
   }
 }
-

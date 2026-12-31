@@ -1219,7 +1219,7 @@ function PurchasesPageContent() {
         return;
       }
 
-      const base64Image = canvas.toDataURL('image/png');
+      const base64Image = canvas.toDataURL('image/jpeg', 0.88);
       const purNo = bill?.pur_id || bill?.sequentialId || '';
       const supplierName = bill?.customer?.cus_name || '';
       const netAmt = getInvoiceNet(bill);
@@ -1234,28 +1234,22 @@ function PurchasesPageContent() {
         `Total Balance: Rs. ${fmtAmt(totalBal)}`,
       ].filter(Boolean).join('\n');
 
-      const res = await fetch('/api/whatsapp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone,
-          image: base64Image,
-          caption,
+      const { sendWhatsAppMessageSmart } = await import('@/lib/whatsapp-client');
+      await sendWhatsAppMessageSmart({
+        phone,
+        image: base64Image,
+        caption,
+        fileName: `purchase-${purNo || 'invoice'}.jpg`,
+        billMeta: {
           bill_no: purNo,
           customer_name: supplierName,
           total_amount: netAmt,
           payment: bill?.payment || 0,
           bill_balance: remDue,
           total_balance: totalBal,
-        }),
+        },
       });
-
-      const resData = await res.json();
-      if (res.ok && resData.success) {
-        showSnackbar(`📲 Purchase Invoice #${purNo} sent via Green-API to ${phone}!`, 'success');
-      } else {
-        showSnackbar(`❌ Green-API error: ${resData?.error || 'Failed to send WhatsApp message'}`, 'error');
-      }
+      showSnackbar(`📲 Purchase Invoice #${purNo} sent via WhatsApp to ${phone}!`, 'success');
     } catch (err) {
       showSnackbar(`❌ WhatsApp error: ${err.message}`, 'error');
     } finally {

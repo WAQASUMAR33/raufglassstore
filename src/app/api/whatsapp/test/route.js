@@ -1,16 +1,30 @@
 import { NextResponse } from 'next/server';
-import { sendWhatsAppTextMessage, checkWhatsAppConnection } from '@/lib/whatsapp-service';
+import { sendWhatsAppTextMessage, sendWhatsAppImageMessage, checkWhatsAppConnection } from '@/lib/whatsapp-service';
 
 export async function POST(req) {
   try {
     const body = await req.json();
-    const { phone } = body;
+    const { phone, type = 'text', image, caption } = body;
 
     if (!phone) {
       return NextResponse.json(
         { success: false, error: 'Recipient phone number is required.' },
         { status: 400 }
       );
+    }
+
+    if (type === 'image' && image) {
+      const result = await sendWhatsAppImageMessage({
+        to: phone,
+        image,
+        caption: caption || 'Test Bill Image from Zain Traders Mandi Bahauddin POS — Free Local WhatsApp Bridge is active!',
+        fileName: 'test-bill.png',
+      });
+      return NextResponse.json({
+        success: true,
+        message: 'Test bill image sent successfully!',
+        ...result,
+      });
     }
 
     const testMessage = `Assalam-o-Alaikum! 🌟\nThis is a test notification from Zain Traders Mandi Bahauddin POS.\nYour WhatsApp automation gateway is active and configured correctly.\nPh: 0302-2133218, 0347-7743218`;
@@ -48,4 +62,3 @@ export async function GET() {
     );
   }
 }
-

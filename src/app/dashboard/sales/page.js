@@ -14,6 +14,7 @@ import {
   formatWhatsAppPhone,
   resolveCustomerWhatsAppPhone,
 } from '@/lib/whatsapp-local';
+import { sendWhatsAppMessageSmart, isLocalBridgeProvider } from '@/lib/whatsapp-client';
 import {
   matchSearchPattern,
   filterCustomerDropdown,
@@ -5506,7 +5507,8 @@ function SalesPageContent() {
         return;
       }
 
-      showSnackbar('Capturing receipt and sending via Green API...', 'info');
+      const providerLabel = isLocalBridgeProvider(waSettings) ? 'Local WhatsApp Bridge' : 'WhatsApp Gateway';
+      showSnackbar(`Capturing receipt and sending via ${providerLabel}...`, 'info');
       const canvas = await captureElementToCanvas(targetEl);
       if (!canvas) {
         showSnackbar('Failed to capture receipt image', 'error');
@@ -5515,38 +5517,25 @@ function SalesPageContent() {
 
       // Use compressed JPEG so invoice upload stays fast and well under Vercel's 4.5MB limit
       const base64Image = canvas.toDataURL('image/jpeg', 0.88);
-      const res = await fetch('/api/whatsapp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone,
-          image: base64Image,
-          caption,
-          bill_no: getBillDisplayNo(bill),
+      const billNo = getBillDisplayNo(bill);
+      await sendWhatsAppMessageSmart({
+        settings: waSettings,
+        phone,
+        image: base64Image,
+        caption,
+        fileName: `invoice-${billNo || 'bill'}.jpg`,
+        billMeta: {
+          bill_no: billNo,
           customer_name: bill?.customer?.cus_name || '',
           total_amount: bill?.total_amount,
           previous_balance: bill?.previous_balance,
           payment: bill?.payment,
-        }),
+        },
       });
-
-      const rawText = await res.text();
-      let data = {};
-      try {
-        data = rawText ? JSON.parse(rawText) : {};
-      } catch {
-        data = { error: rawText?.slice(0, 180) || `HTTP ${res.status}` };
-      }
-      if (res.ok && data.success) {
-        showSnackbar(`📲 WhatsApp receipt sent successfully via Green API to ${phone}!`, 'success');
-      } else {
-        const errMsg = data?.error || `Failed to send WhatsApp message via Green API (HTTP ${res.status})`;
-        console.error('Green API dispatch error:', errMsg);
-        showSnackbar(`❌ ${errMsg}`, 'error');
-      }
+      showSnackbar(`📲 WhatsApp receipt sent successfully via ${providerLabel} to ${phone}!`, 'success');
     } catch (err) {
       console.error('Error sending WhatsApp:', err);
-      showSnackbar(`❌ WhatsApp error: ${err.message}`, 'error');
+      showSnackbar(`❌ ${err.message}`, 'error');
     } finally {
       setIsSendingWhatsApp(false);
     }

@@ -3544,7 +3544,7 @@ function OrdersPageContent() {
         return;
       }
 
-      const base64Image = canvas.toDataURL('image/png');
+      const base64Image = canvas.toDataURL('image/jpeg', 0.88);
       const orderNo = bill?.sale_id || bill?.bill_number || bill?.order_id || '';
       const customerName = bill?.customer?.cus_name || '';
       const totalAmount = bill?.total_amount || 0;
@@ -3558,13 +3558,13 @@ function OrdersPageContent() {
         caption += `\nTotal Balance: Rs. ${Math.round(Number(totalBal) || 0).toLocaleString('en-US')}`;
       }
 
-      const res = await fetch('/api/whatsapp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone,
-          image: base64Image,
-          caption,
+      const { sendWhatsAppMessageSmart } = await import('@/lib/whatsapp-client');
+      await sendWhatsAppMessageSmart({
+        phone,
+        image: base64Image,
+        caption,
+        fileName: `order-${orderNo || 'bill'}.jpg`,
+        billMeta: {
           bill_no: orderNo,
           customer_name: customerName,
           total_amount: totalAmount,
@@ -3572,15 +3572,9 @@ function OrdersPageContent() {
           bill_balance: bill?.balance_amount ?? bill?.balance ?? 0,
           previous_balance: bill?.previous_balance ?? 0,
           total_balance: totalBal ?? 0,
-        }),
+        },
       });
-
-      const resData = await res.json();
-      if (res.ok && resData.success) {
-        showSnackbar(`📲 Order #${orderNo} sent successfully via Green-API to ${phone}!`, 'success');
-      } else {
-        showSnackbar(`❌ Green-API error: ${resData?.error || 'Failed to send WhatsApp message'}`, 'error');
-      }
+      showSnackbar(`📲 Order #${orderNo} sent successfully via WhatsApp to ${phone}!`, 'success');
     } catch (err) {
       showSnackbar(`❌ WhatsApp error: ${err.message}`, 'error');
     } finally {

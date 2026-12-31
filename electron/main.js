@@ -1,6 +1,41 @@
 const { app, BrowserWindow, Menu, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
+const { spawn } = require('child_process');
+
+// Auto-launch the permanent local WhatsApp Bridge tray host if port 3777 isn't up yet.
+// Detached so closing/logging out of the POS desktop app NEVER disconnects WhatsApp.
+function ensureWhatsAppBridgeRunning() {
+  if (process.platform !== 'win32') return;
+  const req = http.get('http://127.0.0.1:3777/health', { timeout: 1200 }, (res) => {
+    res.resume();
+  });
+  req.on('error', () => {
+    const candidates = [
+      path.join(__dirname, '..', 'whatsapp-bridge', 'WhatsAppBridgeHost.exe'),
+      path.join(process.resourcesPath || '', 'whatsapp-bridge', 'WhatsAppBridgeHost.exe'),
+    ];
+    for (const exePath of candidates) {
+      if (fs.existsSync(exePath)) {
+        try {
+          const child = spawn(exePath, [], {
+            cwd: path.dirname(exePath),
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          });
+          child.unref();
+          console.log(`[POS Desktop] Auto-launched WhatsAppBridgeHost: ${exePath}`);
+        } catch (err) {
+          console.warn('[POS Desktop] Failed to auto-launch WhatsAppBridgeHost:', err.message);
+        }
+        break;
+      }
+    }
+  });
+  req.on('timeout', () => req.destroy());
+}
 
 // Determine production target URL or local development URL
 const DEFAULT_PRODUCTION_URL = 'https://raufglassstore.vercel.app';
@@ -254,6 +289,7 @@ ipcMain.handle('reconnect', async () => {
 
 // App Lifecycle
 app.whenReady().then(() => {
+  ensureWhatsAppBridgeRunning();
   createWindow();
 
   app.on('activate', () => {

@@ -2318,29 +2318,23 @@ function FinancePageContent() {
         return;
       }
 
-      const base64Image = canvas.toDataURL('image/png');
+      const base64Image = canvas.toDataURL('image/jpeg', 0.88);
       const billNo = getBillDisplayNo(sale);
       const caption = `Assalam-o-Alaikum, here is your bill #${billNo} from Zain Traders Mandi Bahauddin. Thank you for your business! Ph: 0302-2133218, 0347-7743218\nInvoice #${billNo}\nCustomer: ${sale?.customer?.cus_name || ''}\nTotal: Rs. ${fmtAmt(sale?.total_amount || 0)}`;
 
-      const res = await fetch('/api/whatsapp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone,
-          image: base64Image,
-          caption,
+      const { sendWhatsAppMessageSmart } = await import('@/lib/whatsapp-client');
+      await sendWhatsAppMessageSmart({
+        phone,
+        image: base64Image,
+        caption,
+        fileName: `invoice-${billNo || 'bill'}.jpg`,
+        billMeta: {
           bill_no: billNo,
           customer_name: sale?.customer?.cus_name || '',
           total_amount: sale?.total_amount,
-        }),
+        },
       });
-
-      const resData = await res.json();
-      if (res.ok && resData.success) {
-        alert(`📲 Invoice #${billNo} sent successfully via Green API to ${phone}!`);
-      } else {
-        alert(`❌ Green API error: ${resData?.error || 'Failed to send WhatsApp message'}`);
-      }
+      alert(`📲 Invoice #${billNo} sent successfully via WhatsApp to ${phone}!`);
     } catch (err) {
       alert(`❌ WhatsApp error: ${err.message}`);
     } finally {
@@ -3136,30 +3130,22 @@ function FinancePageContent() {
         caption += `\nNote: ${d.description}`;
       }
 
-      // 3. Dispatch via Green-API (/api/whatsapp/send)
-      const res = await fetch('/api/whatsapp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone,
-          image: base64Image,
-          caption,
+      // 3. Dispatch via Smart WhatsApp Transport (Local Free Bridge or Cloud Gateway)
+      const { sendWhatsAppMessageSmart } = await import('@/lib/whatsapp-client');
+      await sendWhatsAppMessageSmart({
+        phone,
+        image: base64Image,
+        caption,
+        fileName: `voucher-${refNo || 'receipt'}.jpg`,
+        billMeta: {
           bill_no: refNo,
           customer_name: d.customer?.cus_name || '',
           total_amount: d.totalAmount,
           previous_balance: d.previousBalance,
           payment: d.totalAmount,
-        }),
+        },
       });
-
-      const resData = await res.json();
-      if (res.ok && resData.success) {
-        alert(`📲 ${voucherType} #${refNo} sent successfully via Green API to ${phone}!`);
-      } else {
-        const errorMsg = resData?.error || 'Failed to send WhatsApp message via Green API';
-        console.error('Green API dispatch error:', errorMsg);
-        alert(`❌ ${errorMsg}`);
-      }
+      alert(`📲 ${voucherType} #${refNo} sent successfully via WhatsApp to ${phone}!`);
     } catch (err) {
       console.error('WhatsApp dispatch error:', err);
       alert(`❌ WhatsApp error: ${err.message || 'Unknown error'}`);
