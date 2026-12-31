@@ -109,11 +109,25 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
       const res = await fetch('/api/whatsapp/settings', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
-        const nextCfg = data.settings ? { ...waConfig, ...data.settings } : waConfig;
-        if (data.settings) setWaConfig(nextCfg);
-        if (data.connection && !data.connection.browserLocal) {
+        const rawSettings = data.settings || {};
+        const nextUrl =
+          rawSettings.api_url &&
+          !String(rawSettings.api_url).includes('green-api') &&
+          !String(rawSettings.api_url).includes('greenapi') &&
+          !String(rawSettings.api_url).includes('ultramsg')
+            ? rawSettings.api_url
+            : 'http://127.0.0.1:3777';
+        const nextCfg = {
+          ...waConfig,
+          ...rawSettings,
+          api_provider: 'local-free',
+          provider_mode: 'LOCAL_FREE',
+          api_url: nextUrl,
+        };
+        setWaConfig(nextCfg);
+        if (data.connection && !data.connection.browserLocal && isLocalBridgeProvider(rawSettings)) {
           setWaConnection({ checked: true, ...data.connection });
-        } else if (isLocalBridgeProvider(nextCfg)) {
+        } else {
           await refreshStatus(nextCfg, true);
         }
       }
@@ -461,7 +475,7 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
                     WhatsApp Gateway Settings
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    100% free self-hosted Baileys bridge (no monthly fees) or Cloud API
+                    WhatsApp automation for bills, invoices &amp; bulk messages
                   </Typography>
                 </Box>
               </Box>
@@ -535,30 +549,24 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
                       fullWidth
                       size="small"
                       label="Gateway Provider"
-                      value={waConfig.api_provider || 'local-free'}
-                      onChange={(e) => {
-                        const nextP = e.target.value;
-                        const nextUrl = nextP === 'local-free'
-                          ? 'http://127.0.0.1:3777'
-                          : (waConfig.api_url?.includes('127.0.0.1') ? 'https://api.green-api.com' : waConfig.api_url);
+                      value="local-free"
+                      onChange={() => {
                         setWaConfig({
                           ...waConfig,
-                          api_provider: nextP,
-                          provider_mode: nextP === 'local-free' ? 'LOCAL_FREE' : (nextP === 'ultramsg' ? 'ULTRAMSG' : 'GREEN_API'),
-                          api_url: nextUrl,
+                          api_provider: 'local-free',
+                          provider_mode: 'LOCAL_FREE',
+                          api_url: waConfig.api_url || 'http://127.0.0.1:3777',
                         });
                       }}
                     >
-                      <MenuItem value="local-free">100% Free Local Baileys Bridge ($0 — Recommended)</MenuItem>
-                      <MenuItem value="green-api">Green-API (Cloud)</MenuItem>
-                      <MenuItem value="ultramsg">UltraMsg (Cloud)</MenuItem>
+                      <MenuItem value="local-free">WhatsApp</MenuItem>
                     </TextField>
                   </Grid>
                   <Grid item xs={12} sm={4}>
                     <TextField
                       fullWidth
                       size="small"
-                      label={isLocal ? 'Local Bridge URL' : 'API URL / Host'}
+                      label="Local Bridge URL"
                       placeholder="http://127.0.0.1:3777"
                       value={waConfig.api_url || ''}
                       onChange={(e) => setWaConfig({ ...waConfig, api_url: e.target.value, media_url: e.target.value })}
@@ -574,32 +582,6 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
                       onChange={(e) => setWaConfig({ ...waConfig, default_country_code: e.target.value.replace(/\D/g, '') })}
                     />
                   </Grid>
-
-                  {!isLocal && (
-                    <>
-                      <Grid item xs={12} sm={6}>
-                        <TextField
-                          fullWidth
-                          size="small"
-                          required={waConfig.is_enabled}
-                          label={waConfig.api_provider === 'green-api' ? 'idInstance' : 'Instance ID'}
-                          value={waConfig.instance_id || ''}
-                          onChange={(e) => setWaConfig({ ...waConfig, instance_id: e.target.value })}
-                        />
-                      </Grid>
-                      <Grid item xs={12} sm={6}>
-                        <TextField
-                          fullWidth
-                          size="small"
-                          type="password"
-                          required={waConfig.is_enabled}
-                          label={waConfig.api_provider === 'green-api' ? 'apiTokenInstance' : 'API Token'}
-                          value={waConfig.api_token || ''}
-                          onChange={(e) => setWaConfig({ ...waConfig, api_token: e.target.value })}
-                        />
-                      </Grid>
-                    </>
-                  )}
                 </Grid>
 
                 <TextField
