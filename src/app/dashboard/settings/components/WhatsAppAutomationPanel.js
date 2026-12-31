@@ -40,8 +40,8 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
     is_enabled: true,
     provider_mode: 'LOCAL_FREE',
     api_provider: 'local-free',
-    api_url: 'http://127.0.0.1:3777',
-    media_url: 'http://127.0.0.1:3777',
+    api_url: 'http://127.0.0.1:3778',
+    media_url: 'http://127.0.0.1:3778',
     default_country_code: '92',
     instance_id: '',
     api_token: '',
@@ -112,11 +112,12 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
         const rawSettings = data.settings || {};
         const nextUrl =
           rawSettings.api_url &&
+          !/\.vercel\.app/i.test(String(rawSettings.api_url)) &&
           !String(rawSettings.api_url).includes('green-api') &&
           !String(rawSettings.api_url).includes('greenapi') &&
           !String(rawSettings.api_url).includes('ultramsg')
             ? rawSettings.api_url
-            : 'http://127.0.0.1:3777';
+            : 'http://127.0.0.1:3778';
         const nextCfg = {
           ...waConfig,
           ...rawSettings,
@@ -221,11 +222,19 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
 
   const handleSaveSettings = async (e) => {
     e?.preventDefault();
+    if (/\.vercel\.app/i.test(String(waConfig.api_url || ''))) {
+      showSnackbar('Local Bridge URL cannot be your Vercel website URL. Use http://127.0.0.1:3778 (or your bridge host URL).', 'error');
+      return;
+    }
     setWaSaving(true);
     try {
+      const safeUrl = (waConfig.api_url || '').trim() || 'http://127.0.0.1:3778';
       const payload = {
         ...waConfig,
-        provider_mode: isLocal ? 'LOCAL_FREE' : (waConfig.api_provider === 'ultramsg' ? 'ULTRAMSG' : 'GREEN_API'),
+        api_provider: 'local-free',
+        provider_mode: 'LOCAL_FREE',
+        api_url: safeUrl,
+        media_url: safeUrl,
         auto_send_bill: Boolean(waConfig.auto_send_on_sale),
         bill_caption: waConfig.custom_caption,
       };
@@ -555,7 +564,7 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
                           ...waConfig,
                           api_provider: 'local-free',
                           provider_mode: 'LOCAL_FREE',
-                          api_url: waConfig.api_url || 'http://127.0.0.1:3777',
+                          api_url: waConfig.api_url || 'http://127.0.0.1:3778',
                         });
                       }}
                     >
@@ -567,7 +576,7 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
                       fullWidth
                       size="small"
                       label="Local Bridge URL"
-                      placeholder="http://127.0.0.1:3777"
+                      placeholder="http://127.0.0.1:3778"
                       value={waConfig.api_url || ''}
                       onChange={(e) => setWaConfig({ ...waConfig, api_url: e.target.value, media_url: e.target.value })}
                     />

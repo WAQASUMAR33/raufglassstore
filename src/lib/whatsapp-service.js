@@ -8,7 +8,15 @@ import { formatWhatsAppPhone } from '@/lib/whatsapp-local';
 
 const DEFAULT_CAPTION =
   'Assalam-o-Alaikum, here is your bill from Zain Traders Mandi Bahauddin. Thank you for your business! Ph: 0302-2133218, 0347-7743218';
-const DEFAULT_LOCAL_BRIDGE_URL = 'http://127.0.0.1:3777';
+const DEFAULT_LOCAL_BRIDGE_URL = 'http://127.0.0.1:3778';
+
+function sanitizeLocalBridgeUrl(url) {
+  const cleaned = String(url || '').trim().replace(/\/+$/, '');
+  if (!cleaned || /\.vercel\.app/i.test(cleaned) || /green-?api\.com/i.test(cleaned) || /ultramsg\.com/i.test(cleaned)) {
+    return DEFAULT_LOCAL_BRIDGE_URL;
+  }
+  return cleaned;
+}
 
 // ─── Single Shared HTTP/HTTPS Keep-Alive Clients (Prevents TCP Socket Exhaustion) ──
 const sharedHttpAgent = new http.Agent({
@@ -201,7 +209,7 @@ export async function ensureWhatsAppSettingsTable(db) {
         branch_id INT NOT NULL DEFAULT 1,
         provider_mode VARCHAR(32) NOT NULL DEFAULT 'LOCAL_FREE',
         api_provider VARCHAR(32) NOT NULL DEFAULT 'local-free',
-        api_url VARCHAR(255) NOT NULL DEFAULT 'http://127.0.0.1:3777',
+        api_url VARCHAR(255) NOT NULL DEFAULT 'http://127.0.0.1:3778',
         media_url VARCHAR(255) NULL,
         default_country_code VARCHAR(10) NOT NULL DEFAULT '92',
         instance_id VARCHAR(128) NULL,
@@ -221,7 +229,7 @@ export async function ensureWhatsAppSettingsTable(db) {
 
     const addCols = [
       ['provider_mode', "VARCHAR(32) NOT NULL DEFAULT 'LOCAL_FREE'"],
-      ['api_url', "VARCHAR(255) NOT NULL DEFAULT 'http://127.0.0.1:3777'"],
+      ['api_url', "VARCHAR(255) NOT NULL DEFAULT 'http://127.0.0.1:3778'"],
       ['media_url', 'VARCHAR(255) NULL'],
       ['default_country_code', "VARCHAR(10) NOT NULL DEFAULT '92'"],
       ['auto_send_bill', 'TINYINT(1) NOT NULL DEFAULT 1'],
@@ -284,12 +292,16 @@ export async function getWhatsAppSettings(db) {
       const caption = r.bill_caption || r.custom_caption || DEFAULT_CAPTION;
       const autoSend = r.auto_send_bill != null ? Boolean(r.auto_send_bill) : Boolean(r.auto_send_on_sale);
 
+      const rawApiUrl = r.api_url || process.env.WHATSAPP_API_URL || defaultUrl;
+      const safeApiUrl = api_provider === 'local-free' ? sanitizeLocalBridgeUrl(rawApiUrl) : rawApiUrl;
+      const safeMediaUrl = api_provider === 'local-free' ? sanitizeLocalBridgeUrl(r.media_url || safeApiUrl) : (r.media_url || safeApiUrl);
+
       return {
         is_enabled: Boolean(r.is_enabled),
         provider_mode,
         api_provider,
-        api_url: r.api_url || process.env.WHATSAPP_API_URL || defaultUrl,
-        media_url: r.media_url || r.api_url || defaultUrl,
+        api_url: safeApiUrl,
+        media_url: safeMediaUrl,
         default_country_code: String(r.default_country_code || '92').replace(/\D/g, '') || '92',
         instance_id: r.instance_id || process.env.WHATSAPP_INSTANCE_ID || '',
         api_token: r.api_token || process.env.WHATSAPP_API_TOKEN || '',
@@ -325,8 +337,11 @@ export async function saveWhatsAppSettings(db, settings) {
 
   const { api_provider, provider_mode } = normalizeProviderMode(settings.api_provider, settings.provider_mode);
   const defaultUrl = api_provider === 'local-free' ? DEFAULT_LOCAL_BRIDGE_URL : 'https://api.green-api.com';
-  const apiUrl = String(settings.api_url || defaultUrl).trim() || defaultUrl;
-  const mediaUrl = String(settings.media_url || apiUrl).trim() || apiUrl;
+  const rawApiUrl = String(settings.api_url || defaultUrl).trim() || defaultUrl;
+  const apiUrl = api_provider === 'local-free' ? sanitizeLocalBridgeUrl(rawApiUrl) : rawApiUrl;
+  const mediaUrl = api_provider === 'local-free'
+    ? sanitizeLocalBridgeUrl(settings.media_url || apiUrl)
+    : (String(settings.media_url || apiUrl).trim() || apiUrl);
   const countryCode = String(settings.default_country_code || '92').replace(/\D/g, '') || '92';
   const instanceId = String(settings.instance_id || '').trim();
   const apiToken = String(settings.api_token || '').trim();

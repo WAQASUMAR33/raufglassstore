@@ -8,7 +8,7 @@ const { spawn } = require('child_process');
 // Detached so closing/logging out of the POS desktop app NEVER disconnects WhatsApp.
 function ensureWhatsAppBridgeRunning() {
   if (process.platform !== 'win32') return;
-  const req = http.get('http://127.0.0.1:3777/health', { timeout: 1200 }, (res) => {
+  const req = http.get('http://127.0.0.1:3778/health', { timeout: 1200 }, (res) => {
     res.resume();
   });
   req.on('error', () => {
@@ -38,7 +38,7 @@ function ensureWhatsAppBridgeRunning() {
 }
 
 // Determine production target URL or local development URL
-const DEFAULT_PRODUCTION_URL = 'https://raufglassstore.vercel.app';
+const DEFAULT_PRODUCTION_URL = 'https://raufglassstore-omega.vercel.app';
 const CONFIG_FILE = path.join(app.getPath('userData'), 'pos-config.json');
 
 function getSavedServerUrl() {

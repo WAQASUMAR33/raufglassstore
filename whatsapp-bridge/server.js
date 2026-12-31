@@ -27,7 +27,7 @@ import os from 'node:os';
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 const APP_FOLDER_NAME = process.env.WA_APP_NAME || 'RaufGlassStore';
-const PORT = parseInt(process.env.WA_BRIDGE_PORT || '3777', 10);
+const PORT = parseInt(process.env.WA_BRIDGE_PORT || '3778', 10);
 const HOST = process.env.WA_BRIDGE_HOST || '0.0.0.0';
 const DEFAULT_COUNTRY_CODE = String(process.env.WA_DEFAULT_COUNTRY_CODE || '92').replace(/\D/g, '') || '92';
 

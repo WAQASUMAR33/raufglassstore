@@ -140,7 +140,7 @@ namespace RaufGlassWhatsAppBridgeHost
         public BridgeTrayContext()
         {
             bridgeDir = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
-            port = Environment.GetEnvironmentVariable("WA_BRIDGE_PORT") ?? "3777";
+            port = Environment.GetEnvironmentVariable("WA_BRIDGE_PORT") ?? "3778";
 
             greenIcon = CreateDotIcon(Color.FromArgb(22, 163, 74));   // Connected
             yellowIcon = CreateDotIcon(Color.FromArgb(234, 179, 8));  // Connecting / Waiting for QR

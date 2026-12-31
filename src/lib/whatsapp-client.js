@@ -10,7 +10,9 @@
  */
 
 function cleanBaseUrl(url) {
-  return String(url || 'http://127.0.0.1:3777').trim().replace(/\/+$/, '');
+  const cleaned = String(url || 'http://127.0.0.1:3778').trim().replace(/\/+$/, '');
+  if (!cleaned || /\.vercel\.app/i.test(cleaned)) return 'http://127.0.0.1:3778';
+  return cleaned;
 }
 
 export function isLocalBridgeProvider(settings) {
@@ -136,7 +138,7 @@ export async function getCachedWhatsAppSettings(force = false) {
   } catch {
     // fallback to default local bridge
   }
-  return _cachedSettings || { api_provider: 'local-free', provider_mode: 'LOCAL_FREE', api_url: 'http://127.0.0.1:3777', default_country_code: '92' };
+  return _cachedSettings || { api_provider: 'local-free', provider_mode: 'LOCAL_FREE', api_url: 'http://127.0.0.1:3778', default_country_code: '92' };
 }
 
 export async function sendWhatsAppMessageSmart({
