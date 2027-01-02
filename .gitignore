@@ -39,6 +39,8 @@ fingerprint-matcher/publish/
 
 # Misc local scratch (optional dev scripts)
 scratch/
+whatsapp-bridge/runtime/
+dist-whatsapp-bridge/
 
 # Accidental local files
 concurrently

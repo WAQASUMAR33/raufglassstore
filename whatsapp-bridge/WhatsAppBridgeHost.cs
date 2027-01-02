@@ -132,6 +132,7 @@ namespace RaufGlassWhatsAppBridgeHost
 
         private readonly string bridgeDir;
         private readonly string port;
+        private readonly string logFilePath;
         private Process nodeProc;
         private volatile bool stopping = false;
         private readonly object procLock = new object();
@@ -141,6 +142,8 @@ namespace RaufGlassWhatsAppBridgeHost
         {
             bridgeDir = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
             port = Environment.GetEnvironmentVariable("WA_BRIDGE_PORT") ?? "3778";
+            logFilePath = ResolveLogFilePath();
+            AppendLog("Host starting in " + bridgeDir + " on port " + port);
 
             // Ensure permanent Windows auto-start is always registered once launched
             try { Program.InstallAutoStart(); } catch { }
@@ -177,6 +180,15 @@ namespace RaufGlassWhatsAppBridgeHost
             menu.Items.Add(statusItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Restart WhatsApp Bridge", null, (s, e) => RestartNodeProcess());
+            menu.Items.Add("Open Bridge Log", null, (s, e) =>
+            {
+                try
+                {
+                    if (!File.Exists(logFilePath)) File.WriteAllText(logFilePath, "No log entries yet.\r\n");
+                    Process.Start("notepad.exe", "\"" + logFilePath + "\"");
+                }
+                catch { }
+            });
             menu.Items.Add("Install Windows Auto-Start", null, (s, e) =>
             {
                 try
@@ -207,12 +219,40 @@ namespace RaufGlassWhatsAppBridgeHost
             pollTimer.Start();
         }
 
+        private string ResolveLogFilePath()
+        {
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RaufGlassStore");
+                Directory.CreateDirectory(dir);
+                return Path.Combine(dir, "bridge-host.log");
+            }
+            catch
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RaufGlassStore");
+                try { Directory.CreateDirectory(dir); } catch { }
+                return Path.Combine(dir, "bridge-host.log");
+            }
+        }
+
+        private void AppendLog(string message)
+        {
+            try
+            {
+                File.AppendAllText(logFilePath, "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + message + Environment.NewLine);
+            }
+            catch { }
+        }
+
         private string ResolveNodeExecutable()
         {
             string[] candidates = new[]
             {
+                Path.Combine(bridgeDir, "runtime", "node.exe"),
+                Path.Combine(bridgeDir, "node.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "nodejs", "node.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "nodejs", "node.exe"),
                 "node.exe"
             };
             foreach (var c in candidates)
@@ -238,9 +278,11 @@ namespace RaufGlassWhatsAppBridgeHost
 
                 try
                 {
+                    string nodeExe = ResolveNodeExecutable();
+                    AppendLog("Launching node: " + nodeExe + " \"" + serverJs + "\"");
                     var psi = new ProcessStartInfo
                     {
-                        FileName = ResolveNodeExecutable(),
+                        FileName = nodeExe,
                         Arguments = "\"" + serverJs + "\"",
                         WorkingDirectory = bridgeDir,
                         UseShellExecute = false,
@@ -253,10 +295,11 @@ namespace RaufGlassWhatsAppBridgeHost
                     psi.EnvironmentVariables["WA_BRIDGE_PORT"] = port;
 
                     var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
-                    p.OutputDataReceived += (s, e) => { };
-                    p.ErrorDataReceived += (s, e) => { };
+                    p.OutputDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) AppendLog("[OUT] " + e.Data); };
+                    p.ErrorDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) AppendLog("[ERR] " + e.Data); };
                     p.Exited += (s, e) =>
                     {
+                        try { AppendLog("Node exited with code " + p.ExitCode); } catch { }
                         if (!stopping)
                         {
                             Thread.Sleep(3000);
@@ -271,6 +314,7 @@ namespace RaufGlassWhatsAppBridgeHost
                 }
                 catch (Exception ex)
                 {
+                    AppendLog("Failed to start node: " + ex.Message);
                     SetTrayState(redIcon, "WhatsApp Bridge: Failed to start", "Status: Error (" + ex.Message + ")");
                 }
             }
