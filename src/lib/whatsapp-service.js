@@ -12,7 +12,7 @@ const DEFAULT_LOCAL_BRIDGE_URL = 'http://127.0.0.1:3778';
 
 function sanitizeLocalBridgeUrl(url) {
   const cleaned = String(url || '').trim().replace(/\/+$/, '');
-  if (!cleaned || /\.vercel\.app/i.test(cleaned) || /green-?api\.com/i.test(cleaned) || /ultramsg\.com/i.test(cleaned)) {
+  if (!cleaned || /green-?api\.com/i.test(cleaned) || /ultramsg\.com/i.test(cleaned)) {
     return DEFAULT_LOCAL_BRIDGE_URL;
   }
   return cleaned;
@@ -699,17 +699,18 @@ export async function checkWhatsAppConnection(db) {
       await ensureLocalWhatsAppBridgeRunning(bridgeUrl);
       const res = await pooledRequest(`${bridgeUrl}/state`, { method: 'GET', timeoutMs: 3500 });
       const data = parseJsonSafe(res.text);
-      if (res.ok && data.ok) {
-        const connected = data.state === 'authorized';
+      const bridgeState = data.state || data.stateInstance;
+      if (res.ok && (data.ok || bridgeState)) {
+        const connected = bridgeState === 'authorized';
         return {
           connected,
-          state: data.state,
+          state: bridgeState || 'starting',
           phone: data.phone || null,
           qrAvailable: Boolean(data.qrAvailable),
           antiBan: data.antiBan || null,
           message: connected
             ? `Connected (+${data.phone || 'linked'})`
-            : data.state === 'notAuthorized'
+            : bridgeState === 'notAuthorized'
               ? 'Bridge Running — Scan QR Code to Link WhatsApp'
               : 'Bridge Starting…',
           provider: 'local-free',

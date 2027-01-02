@@ -123,10 +123,6 @@ function createBaseClient(useBranchIdFilter) {
   const pooledUrl = getPooledDatabaseUrl();
   const options = {
     log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
-    transactionOptions: {
-      maxWait: 20000,
-      timeout: 30000,
-    },
   };
   if (pooledUrl) {
     options.datasources = { db: { url: pooledUrl } };
@@ -163,10 +159,6 @@ export function getDedicatedBranchClient(branch) {
     const base = new PrismaClient({
       datasources: { db: { url } },
       log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
-      transactionOptions: {
-        maxWait: 20000,
-        timeout: 30000,
-      },
     });
     const client = createExtendedClient(base, { useBranchIdFilter: false });
     branchClientCache.set(key, client);

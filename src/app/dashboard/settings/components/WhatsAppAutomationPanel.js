@@ -171,7 +171,6 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
         const rawSettings = data.settings || {};
         const nextUrl =
           rawSettings.api_url &&
-          !/\.vercel\.app/i.test(String(rawSettings.api_url)) &&
           !String(rawSettings.api_url).includes('green-api') &&
           !String(rawSettings.api_url).includes('greenapi') &&
           !String(rawSettings.api_url).includes('ultramsg')
@@ -282,13 +281,13 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
 
   const handleSaveSettings = async (e) => {
     e?.preventDefault();
-    if (/\.vercel\.app/i.test(String(waConfig.api_url || ''))) {
-      showSnackbar('Local Bridge URL cannot be your Vercel website URL. Use http://127.0.0.1:3778 (or your bridge host URL).', 'error');
+    const safeUrl = (waConfig.api_url || '').trim().replace(/\/+$/, '') || 'http://127.0.0.1:3778';
+    if (typeof window !== 'undefined' && safeUrl.toLowerCase() === window.location.origin.toLowerCase()) {
+      showSnackbar('WhatsApp Bridge URL cannot be this POS website URL itself. Enter your WhatsApp bridge URL (e.g. your Vercel bridge URL or http://127.0.0.1:3778).', 'error');
       return;
     }
     setWaSaving(true);
     try {
-      const safeUrl = (waConfig.api_url || '').trim() || 'http://127.0.0.1:3778';
       const payload = {
         ...waConfig,
         api_provider: 'local-free',
@@ -305,11 +304,12 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        setWaConfig(payload);
         showSnackbar('WhatsApp settings saved successfully!', 'success');
-        if (isLocal) {
-          await refreshStatus(payload, true);
-        } else if (data.connection) {
+        if (data.connection && !data.connection.browserLocal) {
           setWaConnection({ checked: true, ...data.connection });
+        } else {
+          await refreshStatus(payload, true);
         }
       } else {
         showSnackbar(data.error || 'Failed to save WhatsApp settings', 'error');
@@ -746,8 +746,8 @@ export default function WhatsAppAutomationPanel({ showSnackbar }) {
                     <TextField
                       fullWidth
                       size="small"
-                      label="Local Bridge URL"
-                      placeholder="http://127.0.0.1:3778"
+                      label="WhatsApp Bridge URL"
+                      placeholder="https://your-bridge.vercel.app or http://127.0.0.1:3778"
                       value={waConfig.api_url || ''}
                       onChange={(e) => setWaConfig({ ...waConfig, api_url: e.target.value, media_url: e.target.value })}
                     />

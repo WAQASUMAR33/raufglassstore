@@ -555,23 +555,19 @@ export async function DELETE(request) {
   if (__branchScope.error) return __branchScope.error;
 
   const { searchParams } = new URL(request.url);
-  const id = searchParams.get('id') ? parseInt(searchParams.get('id'), 10) : null;
+  const id = searchParams.get('id') ? parseInt(searchParams.get('id')) : null;
 
-  if (!id || Number.isNaN(id)) return errorResponse('Product ID is required');
+  if (!id) return errorResponse('Product ID is required');
 
   try {
-    // Check if product exists and has transactional history (outside transaction for speed)
+    // Check if product exists
     const existing = await prisma.product.findUnique({
       where: { pro_id: id },
       include: {
         _count: {
           select: {
             sale_details: true,
-            purchase_details: true,
-            sale_return_details: true,
-            purchase_return_details: true,
-            stock_transfer_details: true,
-            hold_bill_details: true,
+            purchase_details: true
           }
         }
       }
@@ -579,47 +575,24 @@ export async function DELETE(request) {
 
     if (!existing) return errorResponse('Product not found', 404);
 
+    // Check if product has related records
     if (existing._count.sale_details > 0) {
       return errorResponse('Cannot delete product with existing sales. Please archive instead.', 409);
     }
     if (existing._count.purchase_details > 0) {
       return errorResponse('Cannot delete product with existing purchases. Please archive instead.', 409);
     }
-    if (existing._count.sale_return_details > 0 || existing._count.purchase_return_details > 0) {
-      return errorResponse('Cannot delete product with existing return records.', 409);
-    }
-    if (existing._count.stock_transfer_details > 0) {
-      return errorResponse('Cannot delete product with existing stock transfers.', 409);
-    }
-    if (existing._count.hold_bill_details > 0) {
-      return errorResponse('Cannot delete product referenced in held bills.', 409);
-    }
 
-    // Remove non-transactional child rows (store_stocks, stock_adjustments, addons) then delete product
-    await prisma.$transaction(
-      async (tx) => {
-        await Promise.all([
-          tx.storeStock.deleteMany({ where: { pro_id: id } }),
-          tx.stockAdjustment.deleteMany({ where: { pro_id: id } }),
-          tx.productAddon.deleteMany({ where: { product_id: id } }),
-        ]);
-
-        await tx.product.delete({
-          where: { pro_id: id },
-        });
-      },
-      { maxWait: 20000, timeout: 30000 }
-    );
+    // Delete product
+    await prisma.product.delete({
+      where: { pro_id: id },
+    });
 
     invalidateCache('products');
-    invalidateCache('store-stock');
 
     return NextResponse.json({ message: 'Product deleted successfully' });
   } catch (err) {
     console.error('❌ Error deleting product:', err);
-    if (err?.code === 'P2003') {
-      return errorResponse('Cannot delete product because it is still referenced by other records.', 409);
-    }
-    return errorResponse(err?.message || 'Failed to delete product', 500);
+    return errorResponse('Failed to delete product', 500);
   }
 }

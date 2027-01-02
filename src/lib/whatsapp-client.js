@@ -11,8 +11,7 @@
 
 function cleanBaseUrl(url) {
   const cleaned = String(url || 'http://127.0.0.1:3778').trim().replace(/\/+$/, '');
-  if (!cleaned || /\.vercel\.app/i.test(cleaned)) return 'http://127.0.0.1:3778';
-  return cleaned;
+  return cleaned || 'http://127.0.0.1:3778';
 }
 
 export function isLocalBridgeProvider(settings) {
