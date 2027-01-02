@@ -142,6 +142,30 @@ namespace RaufGlassWhatsAppBridgeHost
             bridgeDir = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
             port = Environment.GetEnvironmentVariable("WA_BRIDGE_PORT") ?? "3778";
 
+            // Ensure permanent Windows auto-start is always registered once launched
+            try { Program.InstallAutoStart(); } catch { }
+
+            // Re-check / recover bridge automatically after Windows sleep or hibernate
+            try
+            {
+                SystemEvents.PowerModeChanged += (s, e) =>
+                {
+                    if (e.Mode == PowerModes.Resume && !stopping)
+                    {
+                        ThreadPool.QueueUserWorkItem(_ =>
+                        {
+                            Thread.Sleep(2500);
+                            if (nodeProc == null || nodeProc.HasExited)
+                            {
+                                StartNodeProcess();
+                            }
+                            PollBridgeStatus();
+                        });
+                    }
+                };
+            }
+            catch { }
+
             greenIcon = CreateDotIcon(Color.FromArgb(22, 163, 74));   // Connected
             yellowIcon = CreateDotIcon(Color.FromArgb(234, 179, 8));  // Connecting / Waiting for QR
             redIcon = CreateDotIcon(Color.FromArgb(220, 38, 38));     // Stopped / Error

@@ -9,6 +9,17 @@
     "electron/**/*",
     "public/**/*"
   ],
+  "extraResources": [
+    {
+      "from": "whatsapp-bridge",
+      "to": "whatsapp-bridge",
+      "filter": [
+        "**/*",
+        "!**/*.cs",
+        "!build-host.bat"
+      ]
+    }
+  ],
   "win": {
     "target": [
       {
